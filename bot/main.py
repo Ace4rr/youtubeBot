@@ -14,7 +14,13 @@ import httpx
 from .config import Config, load_config
 from .db import VALID_FILTERS, Database
 from .telegram_api import TelegramAPI, TelegramAPIError
-from .widget import build_card_payload, render_widget_html
+from .widget import (
+    build_card_payload,
+    build_grid_payload,
+    render_grid_widget_html,
+    render_standalone_grid_html,
+    render_widget_html,
+)
 from .youtube import extract_youtube_id_and_note, fetch_youtube_metadata, format_duration
 
 logging.basicConfig(
@@ -25,10 +31,10 @@ logger = logging.getLogger("filmbot")
 
 FILTER_LABELS = {
     "all": "Все",
-    "match": "💕 Мэтчи",
-    "short": "⚡ <20м",
-    "long": "🍿 20+м",
-    "watched": "✅ Архив",
+    "match": "♥ Мэтчи",
+    "short": "◷ <20м",
+    "long": "◴ 20+м",
+    "watched": "Архив",
 }
 
 
@@ -89,16 +95,18 @@ class FilmBot:
         if index is not None and total:
             parts.append(f"<b>[{index + 1}/{total}]</b>")
         if video.get("is_match"):
-            parts.append("💕 <b>МЭТЧ</b>")
+            parts.append("<b>♥ МЭТЧ</b>")
+        if video.get("watched"):
+            parts.append("<i>[Архив]</i>")
         header = " ".join(parts)
-        lines = [f"{header}\n🎬 <b>{title}</b>" if header else f"🎬 <b>{title}</b>"]
-        meta = f"📺 {channel}"
+        lines = [f"{header}\n<b>{title}</b>" if header else f"<b>{title}</b>"]
+        meta = channel
         if dur:
-            meta += f" • ⏱ {dur}"
-        meta += f" • от {who}"
+            meta += f" · ◷ {dur}"
+        meta += f" · от {who}"
         lines.append(meta)
         if video.get("note"):
-            lines.append(f"💬 {html.escape(video['note'])}")
+            lines.append(f"↳ {html.escape(video['note'])}")
         return "\n".join(lines)
 
     def _fallback_keyboard(
@@ -106,25 +114,33 @@ class FilmBot:
         videos: list[dict[str, Any]],
         index: int,
         filter_key: str,
+        confirm_delete: bool = False,
     ) -> dict[str, Any]:
-        filter_row = [
+        filter_buttons = [
             {
-                "text": f"• {label}" if fk == filter_key else label,
+                "text": f"· {label}" if fk == filter_key else label,
                 "callback_data": f"fb:g:{fk}:0",
             }
             for fk, label in FILTER_LABELS.items()
         ]
+        row1 = filter_buttons[:3]
+        row2 = filter_buttons[3:] + [{"text": "▦ Сетка", "callback_data": "open_grid"}]
         if not videos:
-            return {"inline_keyboard": [filter_row[:3], filter_row[3:]]}
+            return {"inline_keyboard": [row1, row2]}
 
         safe_idx = index % len(videos)
         v = videos[safe_idx]
-        like_label = "❤️ Ждём" if v.get("liked_by_me") else "🤍 Хочу"
-        watch_label = "↩️ Вернуть" if v.get("watched") else "✅ Глянули"
+        like_label = "♥ Ждём" if v.get("liked_by_me") else "♡ Хочу"
+        watch_label = "↺ Вернуть" if v.get("watched") else "✓ Глянули"
+        delete_btn = (
+            {"text": "× Точно?", "callback_data": f"fb:x:{v['id']}:{filter_key}:{safe_idx}"}
+            if confirm_delete
+            else {"text": "× Удалить", "callback_data": f"fb:xc:{v['id']}:{filter_key}:{safe_idx}"}
+        )
         return {
             "inline_keyboard": [
-                filter_row[:3],
-                filter_row[3:],
+                row1,
+                row2,
                 [
                     {"text": "◀", "callback_data": f"fb:g:{filter_key}:{safe_idx - 1}"},
                     {"text": like_label, "callback_data": f"fb:l:{v['id']}:{filter_key}:{safe_idx}"},
@@ -133,8 +149,8 @@ class FilmBot:
                     {"text": "▶", "callback_data": f"fb:g:{filter_key}:{safe_idx + 1}"},
                 ],
                 [
-                    {"text": "🎲 Рулетка", "callback_data": f"fb:r:{filter_key}"},
-                    {"text": "🗑 Удалить", "callback_data": f"fb:x:{v['id']}:{filter_key}:{safe_idx}"},
+                    {"text": "⚄ Рулетка", "callback_data": f"fb:r:{filter_key}"},
+                    delete_btn,
                 ],
             ]
         }
@@ -161,7 +177,6 @@ class FilmBot:
         except TelegramAPIError as exc:
             logger.warning("sendWidget unavailable (%s: %s), falling back to photo carousel", exc.error_code, exc.description)
 
-        # Fallback: native Telegram photo + inline keyboard carousel
         if not videos:
             await self.api.send_message(
                 chat_id,
@@ -179,31 +194,92 @@ class FilmBot:
         except TelegramAPIError:
             await self.api.send_message(chat_id, caption, reply_markup=kb)
 
+    async def send_grid_view(self, chat_id: int, user_id: int, filter_key: str = "all") -> None:
+        fkey = filter_key if filter_key in VALID_FILTERS else "all"
+        videos = self.db.list_videos(
+            fkey,
+            user_id=user_id,
+            total_allowed_count=self._allowed_count(),
+            labels=self.config.user_labels,
+        )
+        payload = build_grid_payload(videos, 0, fkey)
+        grid_html = render_grid_widget_html(payload)
+
+        try:
+            await self.api.send_widget(
+                chat_id=chat_id,
+                html_content=grid_html,
+                height=540,
+                allow_queries=True,
+            )
+            return
+        except TelegramAPIError as exc:
+            logger.warning("sendWidget grid unavailable (%s: %s), falling back to HTML file", exc.error_code, exc.description)
+
+        await self.send_html_grid_file(chat_id, user_id)
+
+    async def send_html_grid_file(self, chat_id: int, user_id: int) -> None:
+        videos = self.db.list_all_videos(
+            user_id=user_id,
+            total_allowed_count=self._allowed_count(),
+            labels=self.config.user_labels,
+        )
+        stats = self.db.get_stats(self._allowed_count())
+        html_doc = render_standalone_grid_html(videos, stats)
+        caption = (
+            f"▦ <b>Сетка видео</b> · в очереди: <b>{stats['unwatched']}</b>, "
+            f"мэтчей: <b>{stats['matches']}</b>\n"
+            "Открой файл — внутри кликабельные карточки YouTube с фильтрами и поиском."
+        )
+        kb = {
+            "inline_keyboard": [
+                [
+                    {"text": "▤ Листать", "callback_data": "open_list"},
+                    {"text": "⚄ Что глянуть", "callback_data": "open_random"},
+                ]
+            ]
+        }
+        await self.api.send_document(
+            chat_id=chat_id,
+            filename="filmbot-grid.html",
+            content=html_doc.encode("utf-8"),
+            mime_type="text/html",
+            caption=caption,
+            reply_markup=kb,
+        )
+
     async def send_start(self, chat_id: int, user_id: int) -> None:
         name = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
         text = (
-            f"Привет, <b>{name}</b>! 👋\n\n"
-            "Я ваш общий бот для сохранения и выбора YouTube-видео.\n\n"
+            f"Привет, <b>{name}</b>!\n\n"
+            "Общий список YouTube-видео для просмотра вдвоём.\n\n"
             "<b>Как пользоваться:</b>\n"
-            "• Просто скинь ссылку на YouTube (можно с комментарием в том же сообщении, например: <i>«глянем за ужином»</i>).\n"
-            "• Нажми <b>🎬 Листать виджет</b> — откроется карточка прямо в чате с превью, фильтрами, лайками и кнопкой просмотра.\n"
-            "• Если видео лайкнули оба — появляется статус <b>💕 МЭТЧ</b>.\n\n"
+            "• Отправь ссылку на YouTube (можно с комментарием, например: <i>«глянем за ужином»</i>).\n"
+            "• <b>▤ Листать</b> — карточка по одному видео с превью, лайками и фильтрами.\n"
+            "• <b>▦ Сетка</b> — ряды кликабельных видео как на YouTube (и <b>↗ HTML-сетка</b> для просмотра полным списком).\n"
+            "• Когда видео лайкнули оба, появляется метка <b>♥ МЭТЧ</b>.\n\n"
             "<b>Команды:</b>\n"
-            "/list — открыть интерактивный виджет\n"
-            "/matches — только ваши общие мэтчи\n"
-            "/random [минуты] — рулетка (сначала из мэтчей)\n"
+            "/list — листать по одной карточке\n"
+            "/grid — сетка в виджете (или HTML)\n"
+            "/html — скачать полную HTML-сетку\n"
+            "/matches — только общие мэтчи\n"
+            "/random [минуты] — рулетка (сначала мэтчи)\n"
             "/find &lt;текст&gt; — поиск по очереди\n"
             "/stats — статистика очереди"
         )
         kb = {
             "inline_keyboard": [
                 [
-                    {"text": "🎬 Листать виджет", "callback_data": "open_list"},
-                    {"text": "💕 Мэтчи", "callback_data": "open_matches"},
+                    {"text": "▤ Листать", "callback_data": "open_list"},
+                    {"text": "▦ Сетка", "callback_data": "open_grid"},
                 ],
                 [
-                    {"text": "🎲 Что глянуть?", "callback_data": "open_random"},
-                    {"text": "📊 Статистика", "callback_data": "open_stats"},
+                    {"text": "↗ HTML-сетка", "callback_data": "open_html"},
+                    {"text": "♥ Мэтчи", "callback_data": "open_matches"},
+                ],
+                [
+                    {"text": "⚄ Что глянуть", "callback_data": "open_random"},
+                    {"text": "≡ Статистика", "callback_data": "open_stats"},
                 ],
             ]
         }
@@ -215,11 +291,11 @@ class FilmBot:
         mins = (stats["unwatched_sec"] % 3600) // 60
         dur_text = f"{hours} ч {mins} мин" if hours else f"{mins} мин"
         text = (
-            "📊 <b>Статистика очереди</b>\n\n"
-            f"🎞 В очереди: <b>{stats['unwatched']}</b>\n"
-            f"💕 Общих мэтчей: <b>{stats['matches']}</b>\n"
-            f"✅ Посмотрено: <b>{stats['watched']}</b>\n"
-            f"⏱ Примерное время непросмотренного: <b>{dur_text}</b>"
+            "≡ <b>Статистика очереди</b>\n\n"
+            f"• В очереди: <b>{stats['unwatched']}</b>\n"
+            f"• Общих мэтчей: <b>{stats['matches']}</b>\n"
+            f"• Архив: <b>{stats['watched']}</b>\n"
+            f"• Примерное время: <b>{dur_text}</b>"
         )
         await self.api.send_message(chat_id, text)
 
@@ -231,16 +307,15 @@ class FilmBot:
             labels=self.config.user_labels,
         )
         if not pick:
-            msg = "Подходящих непросмотренных видео не найдено 🤷‍♂️"
-            await self.api.send_message(chat_id, msg)
+            await self.api.send_message(chat_id, "Подходящих непросмотренных видео не найдено.")
             return
 
-        caption = "🎲 <b>Выбор рулетки:</b>\n\n" + self._format_video_caption(pick)
+        caption = "⚄ <b>Выбор рулетки</b>\n\n" + self._format_video_caption(pick)
         kb = {
             "inline_keyboard": [
                 [
-                    {"text": "▶ Смотреть на YouTube", "url": pick["url"]},
-                    {"text": "🎬 Открыть виджет", "callback_data": "open_list"},
+                    {"text": "▶ Смотреть", "url": pick["url"]},
+                    {"text": "▤ Листать", "callback_data": "open_list"},
                 ]
             ]
         }
@@ -267,37 +342,40 @@ class FilmBot:
             labels=self.config.user_labels,
         )
         dur = format_duration(int(video.get("duration_sec", 0)))
-        dur_str = f" ({dur})" if dur else ""
+        dur_str = f" · ◷ {dur}" if dur else ""
         title_esc = html.escape(video["title"])
         chan_esc = html.escape(video["channel"])
 
         if is_new:
-            reply = f"✅ Добавлено: <b>{title_esc}</b>{dur_str}\n📺 {chan_esc}"
+            reply = f"✓ <b>Добавлено:</b> {title_esc}\n{chan_esc}{dur_str}"
             if video.get("note"):
-                reply += f"\n💬 {html.escape(video['note'])}"
+                reply += f"\n↳ {html.escape(video['note'])}"
         else:
-            reply = f"ℹ️ Это видео уже в очереди: <b>{title_esc}</b>{dur_str}"
+            reply = f"• <b>Уже в очереди:</b> {title_esc}\n{chan_esc}{dur_str}"
 
         kb = {
             "inline_keyboard": [
                 [
-                    {"text": "🎬 Листать список", "callback_data": "open_list"},
+                    {"text": "▤ Листать", "callback_data": "open_list"},
+                    {"text": "▦ Сетка", "callback_data": "open_grid"},
+                ],
+                [
                     {"text": "▶ Смотреть", "url": video["url"]},
-                ]
+                ],
             ]
         }
         await self.api.send_message(chat_id, reply, reply_markup=kb, disable_web_page_preview=True)
 
         if is_new:
             who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
-            p_text = f"📥 <b>{who}</b> добавил(а) видео:\n🎬 <b>{title_esc}</b>{dur_str}\n📺 {chan_esc}"
+            p_text = f"+ <b>{who}</b> добавил(а) видео:\n<b>{title_esc}</b>\n{chan_esc}{dur_str}"
             if video.get("note"):
-                p_text += f"\n💬 {html.escape(video['note'])}"
+                p_text += f"\n↳ {html.escape(video['note'])}"
             p_kb = {
                 "inline_keyboard": [
                     [
-                        {"text": "❤️ Тоже хочу!", "callback_data": f"ql:{video['id']}"},
-                        {"text": "🎬 Открыть список", "callback_data": "open_list"},
+                        {"text": "♥ Тоже хочу", "callback_data": f"ql:{video['id']}"},
+                        {"text": "▦ Сетка", "callback_data": "open_grid"},
                     ]
                 ]
             }
@@ -317,6 +395,12 @@ class FilmBot:
             return
         if text.startswith("/list"):
             await self.send_browser_view(chat_id, user_id, "all")
+            return
+        if text.startswith("/grid"):
+            await self.send_grid_view(chat_id, user_id, "all")
+            return
+        if text.startswith("/html"):
+            await self.send_html_grid_file(chat_id, user_id)
             return
         if text.startswith("/matches"):
             await self.send_browser_view(chat_id, user_id, "match")
@@ -343,11 +427,11 @@ class FilmBot:
                 labels=self.config.user_labels,
             )
             if not results:
-                await self.api.send_message(chat_id, "Ничего не найдено 🔍")
+                await self.api.send_message(chat_id, "⌕ Ничего не найдено.")
                 return
-            lines = ["🔍 <b>Результаты поиска:</b>\n"]
+            lines = ["⌕ <b>Результаты поиска:</b>\n"]
             for v in results[:10]:
-                mark = "✅" if v["watched"] else ("💕" if v["is_match"] else "•")
+                mark = "✓" if v["watched"] else ("♥" if v["is_match"] else "·")
                 dur = format_duration(v["duration_sec"])
                 dur_part = f" ({dur})" if dur else ""
                 lines.append(
@@ -363,7 +447,7 @@ class FilmBot:
 
         await self.api.send_message(
             chat_id,
-            "Пришли ссылку на YouTube, чтобы добавить видео в общий список, или нажми /list.",
+            "Пришли ссылку на YouTube, чтобы добавить видео, или открой /list или /grid.",
         )
 
     async def _apply_card_action(
@@ -391,7 +475,7 @@ class FilmBot:
                     who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
                     await self._notify_partners(
                         user_id,
-                        f"💕 <b>МЭТЧ!</b> {who} тоже хочет посмотреть:\n🎬 <b>{html.escape(v['title'])}</b>",
+                        f"♥ <b>МЭТЧ!</b> {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
                         reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": v["url"]}]]},
                     )
         elif op == "w" and len(parts) >= 4:
@@ -431,11 +515,23 @@ class FilmBot:
         qid = str(query["id"])
         cmd = str(query.get("data") or "g:all:0").strip()
         try:
-            videos, idx, fkey = await self._apply_card_action(cmd, user_id)
-            payload = build_card_payload(videos, idx, fkey)
+            if cmd.startswith("G:"):
+                parts = cmd.split(":")
+                fkey = parts[1] if len(parts) > 1 and parts[1] in VALID_FILTERS else "all"
+                page = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else 0
+                videos = self.db.list_videos(
+                    fkey,
+                    user_id=user_id,
+                    total_allowed_count=self._allowed_count(),
+                    labels=self.config.user_labels,
+                )
+                payload = build_grid_payload(videos, page, fkey)
+            else:
+                videos, idx, fkey = await self._apply_card_action(cmd, user_id)
+                payload = build_card_payload(videos, idx, fkey)
         except Exception as exc:
             logger.exception("Error handling widget_query %r: %s", cmd, exc)
-            payload = '{"f":"all","i":0,"n":0}'
+            payload = '{"f":"all","p":0,"tp":1,"n":0,"it":[]}' if cmd.startswith("G:") else '{"f":"all","i":0,"n":0}'
         await self.api.answer_widget_query(qid, payload)
 
     async def handle_callback_query(self, cb: dict[str, Any]) -> None:
@@ -452,6 +548,14 @@ class FilmBot:
         if data == "open_list":
             await self.api.answer_callback_query(cb_id)
             await self.send_browser_view(chat_id, user_id, "all")
+            return
+        if data == "open_grid":
+            await self.api.answer_callback_query(cb_id)
+            await self.send_grid_view(chat_id, user_id, "all")
+            return
+        if data == "open_html":
+            await self.api.answer_callback_query(cb_id)
+            await self.send_html_grid_file(chat_id, user_id)
             return
         if data == "open_matches":
             await self.api.answer_callback_query(cb_id)
@@ -470,7 +574,7 @@ class FilmBot:
             vid = int(data.split(":", 1)[1])
             liked_now, total_likes = self.db.toggle_like(vid, user_id)
             is_match = total_likes >= min(2, max(1, self._allowed_count()))
-            toast = "💕 Мэтч! Оба хотите посмотреть!" if (liked_now and is_match) else ("❤️ Лайк поставлен" if liked_now else "Лайк убран")
+            toast = "♥ Мэтч! Оба хотите посмотреть" if (liked_now and is_match) else ("♥ Лайк поставлен" if liked_now else "Лайк убран")
             await self.api.answer_callback_query(cb_id, toast)
             if liked_now and is_match and self._allowed_count() > 1:
                 v = self.db.get_video(vid, viewer_id=user_id, total_allowed_count=self._allowed_count(), labels=self.config.user_labels)
@@ -478,12 +582,12 @@ class FilmBot:
                     who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
                     await self._notify_partners(
                         user_id,
-                        f"💕 <b>МЭТЧ!</b> {who} тоже хочет посмотреть:\n🎬 <b>{html.escape(v['title'])}</b>",
+                        f"♥ <b>МЭТЧ!</b> {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
                         reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": v["url"]}]]},
                     )
             if message_id:
                 try:
-                    btn_text = "❤️ В мэтчах!" if liked_now else "❤️ Тоже хочу!"
+                    btn_text = "♥ В мэтчах" if liked_now else "♥ Тоже хочу"
                     await self.api.edit_message_reply_markup(
                         chat_id,
                         message_id,
@@ -491,10 +595,32 @@ class FilmBot:
                             "inline_keyboard": [
                                 [
                                     {"text": btn_text, "callback_data": f"ql:{vid}"},
-                                    {"text": "🎬 Открыть список", "callback_data": "open_list"},
+                                    {"text": "▦ Сетка", "callback_data": "open_grid"},
                                 ]
                             ]
                         },
+                    )
+                except TelegramAPIError:
+                    pass
+            return
+
+        if data.startswith("fb:xc:"):
+            parts = data[6:].split(":")
+            fkey = parts[1] if len(parts) > 1 and parts[1] in VALID_FILTERS else "all"
+            idx = int(parts[2]) if len(parts) > 2 and parts[2].lstrip("-").isdigit() else 0
+            videos = self.db.list_videos(
+                fkey,
+                user_id=user_id,
+                total_allowed_count=self._allowed_count(),
+                labels=self.config.user_labels,
+            )
+            await self.api.answer_callback_query(cb_id, "Нажмите ещё раз для удаления")
+            if message_id and videos:
+                try:
+                    await self.api.edit_message_reply_markup(
+                        chat_id,
+                        message_id,
+                        reply_markup=self._fallback_keyboard(videos, idx, fkey, confirm_delete=True),
                     )
                 except TelegramAPIError:
                     pass
@@ -509,9 +635,9 @@ class FilmBot:
             kb = self._fallback_keyboard(videos, idx, fkey)
             if not videos:
                 try:
-                    await self.api.edit_message_caption(chat_id, message_id, "В этом разделе пока пусто 🤷‍♂️", reply_markup=kb)
+                    await self.api.edit_message_caption(chat_id, message_id, "В этом разделе пока пусто.", reply_markup=kb)
                 except TelegramAPIError:
-                    await self.api.send_message(chat_id, "В этом разделе пока пусто 🤷‍♂️", reply_markup=kb)
+                    await self.api.send_message(chat_id, "В этом разделе пока пусто.", reply_markup=kb)
                 return
             v = videos[idx]
             caption = self._format_video_caption(v, idx, len(videos))
@@ -551,7 +677,6 @@ async def run_bot() -> None:
         try:
             loop.add_signal_handler(sig, stop_event.set)
         except NotImplementedError:
-            # Windows event loops do not support add_signal_handler for SIGTERM
             pass
 
     async with httpx.AsyncClient() as client:
@@ -561,7 +686,9 @@ async def run_bot() -> None:
         try:
             await api.set_my_commands(
                 [
-                    {"command": "list", "description": "Открыть интерактивный виджет"},
+                    {"command": "list", "description": "Листать по одной карточке"},
+                    {"command": "grid", "description": "Сетка видео в виджете"},
+                    {"command": "html", "description": "Скачать кликабельную HTML-сетку"},
                     {"command": "matches", "description": "Показать общие мэтчи"},
                     {"command": "random", "description": "Случайное видео (можно: /random 20)"},
                     {"command": "find", "description": "Поиск по списку"},

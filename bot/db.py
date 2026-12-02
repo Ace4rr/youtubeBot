@@ -257,6 +257,39 @@ class Database:
             for r in rows
         ]
 
+    def list_all_videos(
+        self,
+        user_id: int = 0,
+        total_allowed_count: int = 2,
+        labels: dict[int, str] | None = None,
+    ) -> list[dict[str, Any]]:
+        """List all videos: unwatched (matches first) followed by watched archive."""
+        match_threshold = min(2, max(1, total_allowed_count))
+        rows = self.conn.execute(
+            """
+            SELECT v.*, COUNT(l.user_id) AS like_cnt
+            FROM videos v
+            LEFT JOIN likes l ON l.video_id = v.id
+            GROUP BY v.id
+            ORDER BY
+                v.watched ASC,
+                (CASE WHEN v.watched = 0 THEN (like_cnt >= ?) ELSE 0 END) DESC,
+                (CASE WHEN v.watched = 0 THEN like_cnt ELSE 0 END) DESC,
+                v.created_at DESC,
+                v.id DESC
+            """,
+            (match_threshold,),
+        ).fetchall()
+        return [
+            self._row_to_dict(
+                r,
+                viewer_id=user_id,
+                total_allowed_count=total_allowed_count,
+                labels=labels,
+            )
+            for r in rows
+        ]
+
     def search_videos(
         self,
         query: str,

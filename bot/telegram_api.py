@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -189,3 +190,39 @@ class TelegramAPI:
                 "show_alert": show_alert,
             },
         )
+
+    async def send_document(
+        self,
+        chat_id: int,
+        filename: str,
+        content: bytes,
+        mime_type: str = "text/html",
+        caption: str | None = None,
+        parse_mode: str = "HTML",
+        reply_markup: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        form_data: dict[str, str] = {"chat_id": str(chat_id)}
+        if caption:
+            form_data["caption"] = caption
+            form_data["parse_mode"] = parse_mode
+        if reply_markup is not None:
+            form_data["reply_markup"] = json.dumps(reply_markup, ensure_ascii=False)
+
+        resp = await self.client.post(
+            f"{self.base_url}/sendDocument",
+            data=form_data,
+            files={"document": (filename, content, mime_type)},
+            timeout=30.0,
+        )
+        try:
+            data = resp.json()
+        except Exception as exc:
+            raise TelegramAPIError("sendDocument", resp.status_code, resp.text[:200]) from exc
+
+        if not data.get("ok"):
+            raise TelegramAPIError(
+                "sendDocument",
+                int(data.get("error_code", resp.status_code)),
+                str(data.get("description", "Unknown Telegram error")),
+            )
+        return dict(data.get("result") or {})

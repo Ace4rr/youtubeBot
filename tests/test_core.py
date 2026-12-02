@@ -1,4 +1,4 @@
-"""Unit tests for FilmBot core modules and widget-sandbox byte budgets."""
+"""Unit tests for FilmBot core modules, grid views, and widget-sandbox byte budgets."""
 
 from __future__ import annotations
 
@@ -15,11 +15,15 @@ from PIL import Image
 
 from bot.config import load_config, parse_allowed_user_ids, parse_user_labels
 from bot.db import Database
+from bot.main import FILTER_LABELS
 from bot.widget import (
     MAX_QUERY_ANSWER_BYTES,
     MAX_WIDGET_RAW_BYTES,
     MAX_WIDGET_ZLIB_BYTES,
     build_card_payload,
+    build_grid_payload,
+    render_grid_widget_html,
+    render_standalone_grid_html,
     render_widget_html,
 )
 from bot.youtube import extract_youtube_id_and_note, format_duration, make_micro_thumb
@@ -72,7 +76,6 @@ class YouTubeTests(unittest.TestCase):
 
     def test_make_micro_thumb_fits_budget(self) -> None:
         img = Image.new("RGB", (320, 180), color=(210, 80, 50))
-        # Add noise so JPEG isn't trivially tiny
         for x in range(0, 320, 4):
             for y in range(0, 180, 4):
                 img.putpixel((x, y), ((x * 7) % 255, (y * 13) % 255, ((x + y) * 3) % 255))
@@ -83,7 +86,6 @@ class YouTubeTests(unittest.TestCase):
         self.assertTrue(b64)
         self.assertLessEqual(len(b64), 600)
         self.assertRegex(bg_color, r"^#[0-9a-f]{6}$")
-        # Must decode cleanly back to an image
         decoded = base64.b64decode(b64)
         with Image.open(io.BytesIO(decoded)) as out:
             self.assertEqual(out.format, "JPEG")
@@ -114,7 +116,6 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(v1["like_count"], 1)
         self.assertFalse(v1["is_match"])
 
-        # Duplicate detection
         _, new1_dup = self.db.add_video(
             yt_id="vid00000001",
             url="https://youtu.be/vid00000001",
@@ -128,7 +129,6 @@ class DatabaseTests(unittest.TestCase):
         )
         self.assertFalse(new1_dup)
 
-        # Second video (long, no match)
         v2, _ = self.db.add_video(
             yt_id="vid00000002",
             url="https://youtu.be/vid00000002",
@@ -141,47 +141,90 @@ class DatabaseTests(unittest.TestCase):
             added_by=2,
         )
 
-        # Partner likes v1 -> creates mutual match
         liked_now, total_likes = self.db.toggle_like(v1["id"], 2)
         self.assertTrue(liked_now)
         self.assertEqual(total_likes, 2)
 
         all_list = self.db.list_videos("all", user_id=1, total_allowed_count=2)
         self.assertEqual(len(all_list), 2)
-        self.assertEqual(all_list[0]["id"], v1["id"])  # match sorted first
+        self.assertEqual(all_list[0]["id"], v1["id"])
         self.assertTrue(all_list[0]["is_match"])
 
         self.assertEqual(len(self.db.list_videos("match", user_id=1, total_allowed_count=2)), 1)
         self.assertEqual(len(self.db.list_videos("short", user_id=1, total_allowed_count=2)), 1)
         self.assertEqual(len(self.db.list_videos("long", user_id=1, total_allowed_count=2)), 1)
 
-        # Roulette prioritizes matches
         for _ in range(5):
             picked = self.db.pick_random(total_allowed_count=2)
             self.assertIsNotNone(picked)
             assert picked is not None
             self.assertEqual(picked["id"], v1["id"])
 
-        # Search
         found = self.db.search_videos("космос")
         self.assertEqual([v["id"] for v in found], [v2["id"]])
 
-        # Mark watched -> moves to watched filter
         self.assertTrue(self.db.toggle_watched(v1["id"]))
         self.assertEqual(len(self.db.list_videos("watched", user_id=1, total_allowed_count=2)), 1)
         self.assertEqual(len(self.db.list_videos("all", user_id=1, total_allowed_count=2)), 1)
+
+        # list_all_videos puts unwatched before watched archive
+        combined = self.db.list_all_videos(user_id=1, total_allowed_count=2)
+        self.assertEqual([v["id"] for v in combined], [v2["id"], v1["id"]])
 
         stats = self.db.get_stats(total_allowed_count=2)
         self.assertEqual(stats["unwatched"], 1)
         self.assertEqual(stats["watched"], 1)
         self.assertEqual(stats["matches"], 0)
 
-        # Delete
         self.assertTrue(self.db.delete_video(v2["id"]))
         self.assertEqual(len(self.db.list_videos("all", user_id=1, total_allowed_count=2)), 0)
 
 
 class WidgetTests(unittest.TestCase):
+    def _sample_videos(self, count: int = 8) -> list[dict]:
+        return [
+            {
+                "id": i + 1,
+                "yt_id": f"vid0000000{i}",
+                "title": f"Очень длинное русское название ролика номер {i + 1} про технологии",
+                "channel": f"Русский Канал {i + 1}",
+                "note": "Заметка </script> с тегом",
+                "added_by_name": "Аня",
+                "duration_sec": 320 + i * 250,
+                "liked_by_me": i % 2 == 0,
+                "is_match": i % 2 == 0,
+                "watched": i == count - 1,
+                "bg_color": "#283845",
+                "thumb_b64": "B" * 550 if i == 0 else "",
+            }
+            for i in range(count)
+        ]
+
+    def _assert_sandbox_compliant(self, html_doc: str) -> None:
+        raw = html_doc.encode("utf-8")
+        compressed = zlib.compress(raw, 9)
+        self.assertLessEqual(len(raw), MAX_WIDGET_RAW_BYTES)
+        self.assertLessEqual(len(compressed), MAX_WIDGET_ZLIB_BYTES)
+
+        lower = html_doc.lower()
+        self.assertNotIn("<form", lower)
+        self.assertNotIn("<input", lower)
+        self.assertNotIn("fetch(", lower)
+        self.assertNotIn("xmlhttprequest", lower)
+        self.assertNotIn("@import", lower)
+        self.assertIn("#24273a", lower)
+        self.assertIn("архив", lower)
+        self.assertNotIn("✅", html_doc)
+
+        urls = re.findall(r"https?://[^\s'\"<>]+", html_doc)
+        for u in urls:
+            self.assertTrue(u.startswith("https://youtu.be/"), msg=f"Unexpected URL in widget: {u}")
+
+    def test_filter_labels_clean_archive(self) -> None:
+        self.assertEqual(FILTER_LABELS["watched"], "Архив")
+        for label in FILTER_LABELS.values():
+            self.assertNotIn("✅", label)
+
     def test_build_card_payload_never_exceeds_1024_utf8_bytes(self) -> None:
         huge_videos = [
             {
@@ -206,42 +249,41 @@ class WidgetTests(unittest.TestCase):
         self.assertEqual(parsed["v"], "dQw4w9WgXcQ")
 
     def test_render_widget_html_sandbox_and_size_budgets(self) -> None:
-        sample = [
-            {
-                "id": 1,
-                "yt_id": "dQw4w9WgXcQ",
-                "title": "Классный выпуск про путешествия",
-                "channel": "Travel Channel",
-                "note": "Глянем в пятницу",
-                "added_by_name": "Аня",
-                "duration_sec": 1245,
-                "liked_by_me": True,
-                "is_match": True,
-                "watched": False,
-                "bg_color": "#283845",
-                "thumb_b64": "B" * 550,
-            }
-        ]
+        sample = self._sample_videos(1)
         payload = build_card_payload(sample, 0, "all")
         html_doc = render_widget_html(payload)
-        raw = html_doc.encode("utf-8")
-        compressed = zlib.compress(raw, 9)
+        self._assert_sandbox_compliant(html_doc)
 
-        self.assertLessEqual(len(raw), MAX_WIDGET_RAW_BYTES)
-        self.assertLessEqual(len(compressed), MAX_WIDGET_ZLIB_BYTES)
+    def test_build_grid_payload_pagination_and_1024_budget(self) -> None:
+        videos = self._sample_videos(8)
+        p0 = build_grid_payload(videos, 0, "all")
+        p1 = build_grid_payload(videos, 1, "all")
+        self.assertLessEqual(len(p0.encode("utf-8")), MAX_QUERY_ANSWER_BYTES)
+        self.assertLessEqual(len(p1.encode("utf-8")), MAX_QUERY_ANSWER_BYTES)
+        d0 = json.loads(p0)
+        d1 = json.loads(p1)
+        self.assertEqual(d0["tp"], 2)
+        self.assertEqual(len(d0["it"]), 6)
+        self.assertEqual(len(d1["it"]), 2)
 
-        # Sandbox compliance checks: no <form>, <input>, fetch, XMLHttpRequest, or external img/script/link URLs
-        lower = html_doc.lower()
-        self.assertNotIn("<form", lower)
-        self.assertNotIn("<input", lower)
-        self.assertNotIn("fetch(", lower)
-        self.assertNotIn("xmlhttprequest", lower)
-        self.assertNotIn("@import", lower)
+    def test_render_grid_widget_html_sandbox_and_size_budgets(self) -> None:
+        videos = self._sample_videos(8)
+        payload = build_grid_payload(videos, 0, "all")
+        html_doc = render_grid_widget_html(payload)
+        self._assert_sandbox_compliant(html_doc)
 
-        # Only allowed external URL in widget template is inside TelegramWidget.openLink
-        urls = re.findall(r"https?://[^\s'\"<>]+", html_doc)
-        for u in urls:
-            self.assertTrue(u.startswith("https://youtu.be/"), msg=f"Unexpected URL in widget: {u}")
+    def test_render_standalone_grid_html_antigravity_and_xss_safe(self) -> None:
+        videos = self._sample_videos(4)
+        stats = {"unwatched": 3, "unwatched_sec": 2400, "watched": 1, "matches": 2}
+        html_doc = render_standalone_grid_html(videos, stats)
+        self.assertIn("#24273a", html_doc)
+        self.assertIn("#333446", html_doc)
+        self.assertIn("https://youtu.be/", html_doc)
+        self.assertIn("Архив", html_doc)
+        self.assertNotIn("✅", html_doc)
+        # Ensure raw </script> in video note was escaped as <\/script>
+        self.assertNotIn("Заметка </script>", html_doc)
+        self.assertIn(r"Заметка <\/script>", html_doc)
 
 
 if __name__ == "__main__":
