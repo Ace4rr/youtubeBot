@@ -1,0 +1,17 @@
+services:
+  filmbot:
+    build: .
+    container_name: filmbot
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN}
+      ALLOWED_USER_IDS: ${ALLOWED_USER_IDS}
+      USER_LABELS: ${USER_LABELS:-}
+      NOTIFY_PARTNER: ${NOTIFY_PARTNER:-true}
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ./data:/app/data
+    mem_limit: 128m
