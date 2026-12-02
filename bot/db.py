@@ -154,13 +154,44 @@ class Database:
         """Insert a video or return the existing row if yt_id already exists."""
         existing = self.conn.execute("SELECT * FROM videos WHERE yt_id = ?", (yt_id,)).fetchone()
         if existing:
-            if note and not existing["note"]:
+            vid = int(existing["id"])
+            clean_note = (note or "")[:120]
+            if bool(existing["watched"]):
+                self.conn.execute(
+                    """
+                    UPDATE videos
+                    SET watched = 0,
+                        added_by = ?,
+                        note = CASE WHEN ? != '' THEN ? ELSE note END,
+                        created_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (added_by, clean_note, clean_note, vid),
+                )
+                self.conn.execute("DELETE FROM likes WHERE video_id = ?", (vid,))
+                if auto_like_author:
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO likes (video_id, user_id) VALUES (?, ?)",
+                        (vid, added_by),
+                    )
+                self.conn.commit()
+                existing = self.conn.execute("SELECT * FROM videos WHERE id = ?", (vid,)).fetchone()
+                res = self._row_to_dict(
+                    existing,
+                    viewer_id=added_by,
+                    total_allowed_count=total_allowed_count,
+                    labels=labels,
+                )
+                res["restored"] = True
+                return res, True
+
+            if clean_note and not existing["note"]:
                 self.conn.execute(
                     "UPDATE videos SET note = ? WHERE id = ?",
-                    (note[:120], existing["id"]),
+                    (clean_note, vid),
                 )
                 self.conn.commit()
-                existing = self.conn.execute("SELECT * FROM videos WHERE id = ?", (existing["id"],)).fetchone()
+                existing = self.conn.execute("SELECT * FROM videos WHERE id = ?", (vid,)).fetchone()
             return (
                 self._row_to_dict(
                     existing,

@@ -403,7 +403,11 @@ class FilmBot:
         title_esc = html.escape(video["title"])
         chan_esc = html.escape(video["channel"])
 
-        if is_new:
+        if video.get("restored"):
+            reply = f"↺ <b>Возвращено из архива:</b> {title_esc}\n{chan_esc}{dur_str}"
+            if video.get("note"):
+                reply += f"\n↳ {html.escape(video['note'])}"
+        elif is_new:
             reply = f"✓ <b>Добавлено:</b> {title_esc}\n{chan_esc}{dur_str}"
             if video.get("note"):
                 reply += f"\n↳ {html.escape(video['note'])}"

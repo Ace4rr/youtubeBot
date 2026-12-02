@@ -194,6 +194,27 @@ class DatabaseTests(unittest.TestCase):
         self.assertTrue(self.db.delete_video(v2["id"]))
         self.assertEqual(len(self.db.list_videos("all", user_id=1, total_allowed_count=2)), 0)
 
+        # Re-adding an archived video restores it back into the active feed
+        restored, is_new_restored = self.db.add_video(
+            yt_id="vid00000001",
+            url="https://youtu.be/vid00000001",
+            title="Короткое видео",
+            channel="Канал А",
+            duration_sec=600,
+            note="пересмотреть",
+            thumb_b64="",
+            bg_color="#112233",
+            added_by=2,
+        )
+        self.assertTrue(is_new_restored)
+        self.assertTrue(restored.get("restored"))
+        self.assertFalse(restored["watched"])
+        self.assertEqual(restored["note"], "пересмотреть")
+        self.assertEqual(restored["like_count"], 1)
+        self.assertEqual(restored["added_by"], 2)
+        self.assertEqual(len(self.db.list_videos("watched", user_id=2, total_allowed_count=2)), 0)
+        self.assertEqual(len(self.db.list_videos("all", user_id=2, total_allowed_count=2)), 1)
+
 
 class WidgetTests(unittest.TestCase):
     def _sample_videos(self, count: int = 8) -> list[dict]:
