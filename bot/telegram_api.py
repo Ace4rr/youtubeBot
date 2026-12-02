@@ -56,6 +56,19 @@ class TelegramAPI:
     async def set_my_commands(self, commands: list[dict[str, str]]) -> Any:
         return await self.call("setMyCommands", {"commands": commands})
 
+    async def set_chat_menu_button(self, chat_id: int, text: str, webapp_url: str) -> Any:
+        return await self.call(
+            "setChatMenuButton",
+            {
+                "chat_id": chat_id,
+                "menu_button": {
+                    "type": "web_app",
+                    "text": text,
+                    "web_app": {"url": webapp_url},
+                },
+            },
+        )
+
     async def send_message(
         self,
         chat_id: int,

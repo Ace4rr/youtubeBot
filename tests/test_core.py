@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
+import hmac
 import io
 import json
 import os
 import re
 import shutil
 import subprocess
+import time
 import unittest
+import urllib.parse
 import zlib
 from unittest.mock import patch
 
+import httpx
 from PIL import Image
 
 from bot.config import load_config, parse_allowed_user_ids, parse_user_labels
 from bot.db import Database
 from bot.main import FILTER_LABELS
+from bot.webapp import WebAppServer, render_miniapp_html, verify_telegram_init_data
 from bot.widget import (
     MAX_QUERY_ANSWER_BYTES,
     MAX_WIDGET_RAW_BYTES,
@@ -306,6 +313,120 @@ class WidgetTests(unittest.TestCase):
         self.assertNotIn("Заметка </script>", html_doc)
         self.assertIn(r"Заметка <\/script>", html_doc)
         self._assert_valid_js(html_doc)
+
+
+def _sign_init_data(bot_token: str, user_id: int, auth_date: int | None = None, first_name: str = "Аня") -> str:
+    ts = int(time.time()) if auth_date is None else auth_date
+    fields = {
+        "auth_date": str(ts),
+        "query_id": "AAEAAAE",
+        "user": json.dumps({"id": user_id, "first_name": first_name}, ensure_ascii=False, separators=(",", ":")),
+    }
+    data_check = "\n".join(f"{k}={v}" for k, v in sorted(fields.items()))
+    secret = hmac.new(b"WebAppData", bot_token.encode("utf-8"), hashlib.sha256).digest()
+    sig = hmac.new(secret, data_check.encode("utf-8"), hashlib.sha256).hexdigest()
+    fields["hash"] = sig
+    return urllib.parse.urlencode(fields)
+
+
+class WebAppTests(unittest.IsolatedAsyncioTestCase):
+    def test_verify_telegram_init_data(self) -> None:
+        token = "123456:TEST_TOKEN"
+        allowed = frozenset({101, 202})
+
+        valid = _sign_init_data(token, 101)
+        user = verify_telegram_init_data(valid, token, allowed)
+        self.assertIsNotNone(user)
+        assert user is not None
+        self.assertEqual(user["id"], 101)
+
+        # Tampered signature rejected
+        self.assertIsNone(verify_telegram_init_data(valid + "0", token, allowed))
+
+        # Expired auth_date rejected
+        expired = _sign_init_data(token, 101, auth_date=int(time.time()) - 200000)
+        self.assertIsNone(verify_telegram_init_data(expired, token, allowed))
+
+        # Valid signature for non-allowed user rejected
+        stranger = _sign_init_data(token, 999)
+        self.assertIsNone(verify_telegram_init_data(stranger, token, allowed))
+
+    def test_render_miniapp_html_design_and_js(self) -> None:
+        doc = render_miniapp_html()
+        self.assertIn("https://telegram.org/js/telegram-web-app.js", doc)
+        self.assertIn("#24273a", doc)
+        self.assertIn("#333446", doc)
+        self.assertIn("Архив", doc)
+        self.assertNotIn("клик по", doc.lower())
+        self.assertNotIn("✅", doc)
+        node_bin = shutil.which("node")
+        if node_bin:
+            matches = re.findall(r"<script>(.*?)</script>", doc, re.S)
+            self.assertEqual(len(matches), 1)
+            res = subprocess.run([node_bin, "--check"], input=matches[0], text=True, encoding="utf-8", capture_output=True)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+
+    async def test_webapp_server_auth_and_actions(self) -> None:
+        token = "123456:TEST_TOKEN"
+        allowed = frozenset({101, 202})
+        db = Database(":memory:")
+        db.add_video(
+            yt_id="dQw4w9WgXcQ",
+            url="https://youtu.be/dQw4w9WgXcQ",
+            title="Тестовое видео",
+            channel="Канал",
+            duration_sec=180,
+            note="проверка",
+            thumb_b64="",
+            bg_color="#333446",
+            added_by=101,
+        )
+        matched: list[tuple[int, int]] = []
+
+        async def _on_match(actor_id: int, video: dict) -> None:
+            matched.append((actor_id, int(video["id"])))
+
+        srv = WebAppServer(
+            db=db,
+            bot_token=token,
+            allowed_user_ids=allowed,
+            user_labels={101: "Аня", 202: "Макс"},
+            host="127.0.0.1",
+            port=0,
+            on_match=_on_match,
+        )
+        await srv.start()
+        try:
+            base = f"http://127.0.0.1:{srv.bound_port}"
+            async with httpx.AsyncClient() as client:
+                r_html = await client.get(f"{base}/")
+                self.assertEqual(r_html.status_code, 200)
+                self.assertIn("text/html", r_html.headers["content-type"])
+                self.assertNotIn("Тестовое видео", r_html.text)
+
+                r_unauth = await client.get(f"{base}/api/videos")
+                self.assertEqual(r_unauth.status_code, 403)
+
+                init_202 = _sign_init_data(token, 202, first_name="Макс")
+                r_ok = await client.get(f"{base}/api/videos", headers={"X-Telegram-Init-Data": init_202})
+                self.assertEqual(r_ok.status_code, 200)
+                data = r_ok.json()
+                self.assertEqual(len(data["videos"]), 1)
+                self.assertFalse(data["videos"][0]["m"])
+
+                vid_id = data["videos"][0]["id"]
+                r_like = await client.post(
+                    f"{base}/api/action",
+                    headers={"X-Telegram-Init-Data": init_202},
+                    json={"op": "like", "id": vid_id},
+                )
+                self.assertEqual(r_like.status_code, 200)
+                liked_data = r_like.json()
+                self.assertTrue(liked_data["videos"][0]["m"])
+                self.assertEqual(matched, [(202, vid_id)])
+        finally:
+            await srv.stop()
+            db.close()
 
 
 if __name__ == "__main__":

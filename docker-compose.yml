@@ -11,7 +11,18 @@ services:
       ALLOWED_USER_IDS: ${ALLOWED_USER_IDS}
       USER_LABELS: ${USER_LABELS:-}
       NOTIFY_PARTNER: ${NOTIFY_PARTNER:-true}
+      WEBAPP_URL: ${WEBAPP_URL:-}
+      WEBAPP_PORT: ${WEBAPP_PORT:-8080}
       TZ: ${TZ:-Europe/Moscow}
     volumes:
       - ./data:/app/data
     mem_limit: 128m
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: filmbot-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --url http://filmbot:8080 --metrics 0.0.0.0:20241
+    depends_on:
+      - filmbot
+    mem_limit: 64m

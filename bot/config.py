@@ -14,6 +14,9 @@ class Config:
     user_labels: dict[int, str]
     notify_partner: bool
     db_path: Path
+    webapp_url: str = ""
+    webapp_port: int = 8080
+    cloudflared_metrics_url: str = "http://cloudflared:20241/quicktunnel"
 
 
 def parse_allowed_user_ids(raw: str) -> frozenset[int]:
@@ -75,10 +78,21 @@ def load_config() -> Config:
     notify_raw = os.getenv("NOTIFY_PARTNER", "true").strip().lower()
     notify_partner = notify_raw not in {"0", "false", "no", "off"}
 
+    webapp_url = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+    port_raw = os.getenv("WEBAPP_PORT", "8080").strip()
+    try:
+        webapp_port = int(port_raw) if port_raw else 8080
+    except ValueError:
+        webapp_port = 8080
+    metrics_url = os.getenv("CLOUDFLARED_METRICS_URL", "http://cloudflared:20241/quicktunnel").strip()
+
     return Config(
         bot_token=bot_token,
         allowed_user_ids=allowed_user_ids,
         user_labels=user_labels,
         notify_partner=notify_partner,
         db_path=_default_db_path(),
+        webapp_url=webapp_url,
+        webapp_port=webapp_port,
+        cloudflared_metrics_url=metrics_url,
     )

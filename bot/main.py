@@ -7,6 +7,7 @@ import html
 import logging
 import random
 import signal
+import time
 from typing import Any
 
 import httpx
@@ -14,6 +15,7 @@ import httpx
 from .config import Config, load_config
 from .db import VALID_FILTERS, Database
 from .telegram_api import TelegramAPI, TelegramAPIError
+from .webapp import WebAppServer
 from .widget import (
     build_card_payload,
     build_grid_payload,
@@ -47,6 +49,58 @@ class FilmBot:
         self.api = api
         self.http = http
         self._denied_logged: set[int] = set()
+        self._cached_webapp_url: str | None = config.webapp_url or None
+        self._webapp_url_checked_at: float = 0.0
+
+    async def resolve_webapp_url(self) -> str | None:
+        if self.config.webapp_url:
+            self._cached_webapp_url = self.config.webapp_url
+            return self._cached_webapp_url
+        now = time.monotonic()
+        if self._cached_webapp_url and (now - self._webapp_url_checked_at) < 60.0:
+            return self._cached_webapp_url
+        if not self.config.cloudflared_metrics_url:
+            return None
+        try:
+            resp = await self.http.get(self.config.cloudflared_metrics_url, timeout=2.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                host = str(data.get("hostname") or "").strip().rstrip("/")
+                if host:
+                    if not host.startswith(("http://", "https://")):
+                        host = f"https://{host}"
+                    self._cached_webapp_url = host
+                    self._webapp_url_checked_at = now
+                    return host
+        except Exception:
+            pass
+        self._webapp_url_checked_at = now
+        return self._cached_webapp_url
+
+    def _grid_button(self, text: str = "▦ Сетка") -> dict[str, Any]:
+        if self._cached_webapp_url:
+            return {"text": text, "web_app": {"url": self._cached_webapp_url}}
+        return {"text": text, "callback_data": "open_grid"}
+
+    async def sync_menu_buttons(self) -> None:
+        url = await self.resolve_webapp_url()
+        if not url:
+            return
+        for uid in self.config.allowed_user_ids:
+            try:
+                await self.api.set_chat_menu_button(uid, "Сетка", url)
+            except TelegramAPIError as exc:
+                logger.info("Could not set menu button for %s: %s", uid, exc.description)
+
+    async def notify_match(self, actor_id: int, video: dict[str, Any]) -> None:
+        if self._allowed_count() <= 1:
+            return
+        who = html.escape(self.db.get_user_name(actor_id, self.config.user_labels))
+        await self._notify_partners(
+            actor_id,
+            f"♥ <b>Мэтч</b> · {who} тоже хочет посмотреть:\n<b>{html.escape(video['title'])}</b>",
+            reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": video["url"]}]]},
+        )
 
     def _is_allowed(self, user: dict[str, Any] | None) -> int | None:
         if not user:
@@ -124,7 +178,7 @@ class FilmBot:
             for fk, label in FILTER_LABELS.items()
         ]
         row1 = filter_buttons[:3]
-        row2 = filter_buttons[3:] + [{"text": "▦ Сетка", "callback_data": "open_grid"}]
+        row2 = filter_buttons[3:] + [self._grid_button()]
         if not videos:
             return {"inline_keyboard": [row1, row2]}
 
@@ -195,6 +249,23 @@ class FilmBot:
             await self.api.send_message(chat_id, caption, reply_markup=kb)
 
     async def send_grid_view(self, chat_id: int, user_id: int, filter_key: str = "all") -> None:
+        webapp_url = await self.resolve_webapp_url()
+        if webapp_url:
+            stats = self.db.get_stats(self._allowed_count())
+            await self.api.send_message(
+                chat_id,
+                f"▦ <b>Сетка</b> · в очереди: <b>{stats['unwatched']}</b> · мэтчей: <b>{stats['matches']}</b>",
+                reply_markup={
+                    "inline_keyboard": [
+                        [
+                            {"text": "▦ Открыть сетку", "web_app": {"url": webapp_url}},
+                            {"text": "↗ HTML-файл", "callback_data": "open_html"},
+                        ]
+                    ]
+                },
+            )
+            return
+
         fkey = filter_key if filter_key in VALID_FILTERS else "all"
         videos = self.db.list_videos(
             fkey,
@@ -248,6 +319,7 @@ class FilmBot:
         )
 
     async def send_start(self, chat_id: int, user_id: int) -> None:
+        await self.resolve_webapp_url()
         name = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
         text = (
             f"Привет, <b>{name}</b>\n\n"
@@ -255,12 +327,12 @@ class FilmBot:
             "<b>Как пользоваться:</b>\n"
             "• Отправь ссылку на YouTube (можно с комментарием, например: <i>«глянем за ужином»</i>).\n"
             "• <b>▤ Листать</b> — карточка по одному видео с превью, лайками и фильтрами.\n"
-            "• <b>▦ Сетка</b> — ряды видео как на YouTube (и <b>↗ HTML-сетка</b> для просмотра полным списком).\n"
+            "• <b>▦ Сетка</b> — Mini App сетка как на YouTube (и <b>↗ HTML-сетка</b> файлом).\n"
             "• Когда видео лайкнули оба, появляется метка <b>♥ Мэтч</b>.\n\n"
             "<b>Команды:</b>\n"
             "/list — листать по одной карточке\n"
-            "/grid — сетка в виджете (или HTML)\n"
-            "/html — скачать полную HTML-сетку\n"
+            "/grid — открыть Mini App сетку\n"
+            "/html — скачать HTML-сетку\n"
             "/matches — только общие мэтчи\n"
             "/random [минуты] — рулетка (сначала мэтчи)\n"
             "/find &lt;текст&gt; — поиск по очереди\n"
@@ -270,7 +342,7 @@ class FilmBot:
             "inline_keyboard": [
                 [
                     {"text": "▤ Листать", "callback_data": "open_list"},
-                    {"text": "▦ Сетка", "callback_data": "open_grid"},
+                    self._grid_button(),
                 ],
                 [
                     {"text": "↗ HTML-сетка", "callback_data": "open_html"},
@@ -352,11 +424,12 @@ class FilmBot:
         else:
             reply = f"• <b>Уже в очереди:</b> {title_esc}\n{chan_esc}{dur_str}"
 
+        await self.resolve_webapp_url()
         kb = {
             "inline_keyboard": [
                 [
                     {"text": "▤ Листать", "callback_data": "open_list"},
-                    {"text": "▦ Сетка", "callback_data": "open_grid"},
+                    self._grid_button(),
                 ],
                 [
                     {"text": "▶ Смотреть", "url": video["url"]},
@@ -374,7 +447,7 @@ class FilmBot:
                 "inline_keyboard": [
                     [
                         {"text": "♥ Тоже хочу", "callback_data": f"ql:{video['id']}"},
-                        {"text": "▦ Сетка", "callback_data": "open_grid"},
+                        self._grid_button(),
                     ]
                 ]
             }
@@ -594,7 +667,7 @@ class FilmBot:
                             "inline_keyboard": [
                                 [
                                     {"text": btn_text, "callback_data": f"ql:{vid}"},
-                                    {"text": "▦ Сетка", "callback_data": "open_grid"},
+                                    self._grid_button(),
                                 ]
                             ]
                         },
@@ -681,13 +754,35 @@ async def run_bot() -> None:
     async with httpx.AsyncClient() as client:
         api = TelegramAPI(config.bot_token, client)
         bot = FilmBot(config, db, api, client)
+        webapp = WebAppServer(
+            db=db,
+            bot_token=config.bot_token,
+            allowed_user_ids=config.allowed_user_ids,
+            user_labels=config.user_labels,
+            port=config.webapp_port,
+            on_match=bot.notify_match,
+        )
+        await webapp.start()
+
+        async def _sync_menu_when_ready() -> None:
+            for _ in range(10):
+                if stop_event.is_set():
+                    return
+                url = await bot.resolve_webapp_url()
+                if url:
+                    await bot.sync_menu_buttons()
+                    logger.info("Mini App ready at %s", url)
+                    return
+                await asyncio.sleep(3)
+
+        menu_task = asyncio.create_task(_sync_menu_when_ready())
 
         try:
             await api.set_my_commands(
                 [
                     {"command": "list", "description": "Листать по одной карточке"},
-                    {"command": "grid", "description": "Сетка видео в виджете"},
-                    {"command": "html", "description": "Скачать кликабельную HTML-сетку"},
+                    {"command": "grid", "description": "Сетка видео (Mini App)"},
+                    {"command": "html", "description": "Скачать HTML-сетку"},
                     {"command": "matches", "description": "Показать общие мэтчи"},
                     {"command": "random", "description": "Случайное видео (можно: /random 20)"},
                     {"command": "find", "description": "Поиск по списку"},
@@ -700,17 +795,21 @@ async def run_bot() -> None:
         logger.info("FilmBot started. Allowed user IDs: %s", sorted(config.allowed_user_ids))
         offset: int | None = None
 
-        while not stop_event.is_set():
-            try:
-                updates = await api.get_updates(offset=offset, timeout=30)
-                for upd in updates:
-                    offset = int(upd["update_id"]) + 1
-                    await bot.process_update(upd)
-            except asyncio.CancelledError:
-                break
-            except Exception as exc:
-                logger.exception("Polling error: %s", exc)
-                await asyncio.sleep(3)
+        try:
+            while not stop_event.is_set():
+                try:
+                    updates = await api.get_updates(offset=offset, timeout=30)
+                    for upd in updates:
+                        offset = int(upd["update_id"]) + 1
+                        await bot.process_update(upd)
+                except asyncio.CancelledError:
+                    break
+                except Exception as exc:
+                    logger.exception("Polling error: %s", exc)
+                    await asyncio.sleep(3)
+        finally:
+            menu_task.cancel()
+            await webapp.stop()
 
     db.close()
     logger.info("FilmBot stopped.")
