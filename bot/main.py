@@ -82,15 +82,12 @@ class FilmBot:
             return {"text": text, "web_app": {"url": self._cached_webapp_url}}
         return {"text": text, "callback_data": "open_grid"}
 
-    async def sync_menu_buttons(self) -> None:
-        url = await self.resolve_webapp_url()
-        if not url:
-            return
+    async def reset_menu_buttons(self) -> None:
         for uid in self.config.allowed_user_ids:
             try:
-                await self.api.set_chat_menu_button(uid, "Сетка", url)
+                await self.api.set_commands_menu_button(uid)
             except TelegramAPIError as exc:
-                logger.info("Could not set menu button for %s: %s", uid, exc.description)
+                logger.info("Could not reset menu button for %s: %s", uid, exc.description)
 
     async def notify_match(self, actor_id: int, video: dict[str, Any]) -> None:
         if self._allowed_count() <= 1:
@@ -764,18 +761,19 @@ async def run_bot() -> None:
         )
         await webapp.start()
 
-        async def _sync_menu_when_ready() -> None:
+        await bot.reset_menu_buttons()
+
+        async def _warm_webapp_url() -> None:
             for _ in range(10):
                 if stop_event.is_set():
                     return
                 url = await bot.resolve_webapp_url()
                 if url:
-                    await bot.sync_menu_buttons()
                     logger.info("Mini App ready at %s", url)
                     return
                 await asyncio.sleep(3)
 
-        menu_task = asyncio.create_task(_sync_menu_when_ready())
+        menu_task = asyncio.create_task(_warm_webapp_url())
 
         try:
             await api.set_my_commands(
