@@ -14,6 +14,4 @@ RUN useradd --create-home --shell /bin/sh botuser \
     && mkdir -p /app/data \
     && chown -R botuser:botuser /app
 
-USER botuser
-
-CMD ["python", "-m", "bot.main"]
+CMD ["sh", "-c", "mkdir -p /app/data && chown -R botuser:botuser /app/data && exec su -s /bin/sh botuser -c 'exec python -m bot.main'"]
