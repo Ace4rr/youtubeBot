@@ -16,14 +16,15 @@ import time
 import unittest
 import urllib.parse
 import zlib
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from PIL import Image
 
-from bot.config import load_config, parse_allowed_user_ids, parse_user_labels
+from bot.config import Config, load_config, parse_allowed_user_ids, parse_user_labels
 from bot.db import Database
-from bot.main import FILTER_LABELS
+from bot.main import FILTER_LABELS, FilmBot
+from bot.sheets import DEFAULT_STATUS, SheetsSync, build_video_payload
 from bot.webapp import WebAppServer, render_miniapp_html, verify_telegram_init_data
 from bot.widget import (
     MAX_QUERY_ANSWER_BYTES,
@@ -67,6 +68,25 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(load_config().notify_mode, "none")
         with patch.dict(os.environ, {"BOT_TOKEN": "tok", "ALLOWED_USER_IDS": "123", "NOTIFY_MODE": "add"}, clear=True):
             self.assertEqual(load_config().notify_mode, "add")
+
+    def test_sheets_config_defaults_and_parses(self) -> None:
+        with patch.dict(os.environ, {"BOT_TOKEN": "tok", "ALLOWED_USER_IDS": "123"}, clear=True):
+            cfg = load_config()
+            self.assertEqual(cfg.sheets_webhook_url, "")
+            self.assertEqual(cfg.sheets_webhook_secret, "")
+        with patch.dict(
+            os.environ,
+            {
+                "BOT_TOKEN": "tok",
+                "ALLOWED_USER_IDS": "123",
+                "SHEETS_WEBHOOK_URL": "  https://script.google.com/macros/s/test/exec  ",
+                "SHEETS_WEBHOOK_SECRET": "  my-secret  ",
+            },
+            clear=True,
+        ):
+            cfg = load_config()
+            self.assertEqual(cfg.sheets_webhook_url, "https://script.google.com/macros/s/test/exec")
+            self.assertEqual(cfg.sheets_webhook_secret, "my-secret")
 
 
 class YouTubeTests(unittest.TestCase):
@@ -451,6 +471,157 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await srv.stop()
             db.close()
+
+
+class SheetsSyncTests(unittest.IsolatedAsyncioTestCase):
+    def test_build_video_payload(self) -> None:
+        payload = build_video_payload(
+            {
+                "yt_id": "dQw4w9WgXcQ",
+                "url": "https://youtu.be/dQw4w9WgXcQ",
+                "title": "Test Title",
+                "note": "за ужином",
+            },
+            secret="sec123",
+            added_date="2026-12-03",
+        )
+        self.assertEqual(
+            payload,
+            {
+                "secret": "sec123",
+                "yt_id": "dQw4w9WgXcQ",
+                "title": "Test Title",
+                "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "status": DEFAULT_STATUS,
+                "date": "2026-12-03",
+                "note": "за ужином",
+            },
+        )
+        auto_date_payload = build_video_payload({"yt_id": "dQw4w9WgXcQ", "title": "X"}, secret="s")
+        self.assertRegex(auto_date_payload["date"], r"^\d{4}-\d{2}-\d{2}$")
+
+    async def test_disabled_sheets_sync_makes_no_requests(self) -> None:
+        calls = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, json={"ok": True})
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            sync = SheetsSync("", "sec", client)
+            self.assertFalse(sync.enabled)
+            ok = await sync.append_video({"yt_id": "dQw4w9WgXcQ", "title": "Test"})
+            self.assertFalse(ok)
+            self.assertEqual(calls, 0)
+
+    async def test_append_video_follows_apps_script_redirect_and_handles_statuses(self) -> None:
+        captured_bodies: list[dict[str, object]] = []
+        responses = [
+            {"ok": True, "status": "added", "row": 15},
+            {"ok": True, "status": "duplicate", "row": 9},
+        ]
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/macros/s/test/exec" and request.method == "POST":
+                captured_bodies.append(json.loads(request.content.decode("utf-8")))
+                return httpx.Response(
+                    302,
+                    headers={"Location": "https://script.googleusercontent.com/macros/echo?user_content_key=abc"},
+                )
+            if request.url.host == "script.googleusercontent.com" and request.method == "GET":
+                return httpx.Response(200, json=responses.pop(0))
+            return httpx.Response(404)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            sync = SheetsSync("https://script.google.com/macros/s/test/exec", "sec123", client)
+            self.assertTrue(sync.enabled)
+            self.assertTrue(
+                await sync.append_video(
+                    {"yt_id": "dQw4w9WgXcQ", "title": "Video 1", "note": "note 1"}
+                )
+            )
+            self.assertTrue(
+                await sync.append_video(
+                    {"yt_id": "dQw4w9WgXcQ", "title": "Video 1", "note": ""}
+                )
+            )
+
+        self.assertEqual(len(captured_bodies), 2)
+        self.assertEqual(captured_bodies[0]["secret"], "sec123")
+        self.assertEqual(captured_bodies[0]["url"], "https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        self.assertEqual(captured_bodies[0]["status"], "К просмотру")
+        self.assertEqual(captured_bodies[0]["note"], "note 1")
+
+    async def test_append_video_handles_errors_gracefully(self) -> None:
+        async def run_with_handler(handler):
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                sync = SheetsSync("https://script.google.com/macros/s/test/exec", "sec123", client)
+                return await sync.append_video({"yt_id": "dQw4w9WgXcQ", "title": "Test"})
+
+        self.assertFalse(await run_with_handler(lambda req: httpx.Response(200, json={"ok": False, "error": "unauthorized"})))
+        self.assertFalse(await run_with_handler(lambda req: httpx.Response(200, text="<html>Sign in</html>")))
+
+        def raise_connect_error(req: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("network down", request=req)
+
+        self.assertFalse(await run_with_handler(raise_connect_error))
+
+    async def test_handle_youtube_link_syncs_only_brand_new_videos(self) -> None:
+        db = Database(":memory:")
+        cfg = Config(
+            bot_token="123:ABC",
+            allowed_user_ids=frozenset({101}),
+            user_labels={101: "Федя"},
+            notify_mode="none",
+            db_path=db.db_path,
+            sheets_webhook_url="https://script.google.com/macros/s/test/exec",
+            sheets_webhook_secret="sec123",
+        )
+
+        class DummyAPI:
+            def __init__(self) -> None:
+                self.send_message = AsyncMock(return_value={})
+
+        synced_yt_ids: list[str] = []
+
+        class StubSheets:
+            enabled = True
+
+            async def append_video(self, video: dict[str, object]) -> bool:
+                synced_yt_ids.append(str(video["yt_id"]))
+                return True
+
+        async with httpx.AsyncClient() as client:
+            bot = FilmBot(cfg, db, DummyAPI(), client, sheets=StubSheets())  # type: ignore[arg-type]
+            meta = {
+                "yt_id": "dQw4w9WgXcQ",
+                "url": "https://youtu.be/dQw4w9WgXcQ",
+                "title": "Test Video",
+                "channel": "Test Channel",
+                "duration_sec": 120,
+                "thumb_b64": "",
+                "bg_color": "#1e293b",
+            }
+            with patch("bot.main.fetch_youtube_metadata", AsyncMock(return_value=meta)):
+                # 1. Brand-new video -> should sync
+                await bot.handle_youtube_link(101, 101, "dQw4w9WgXcQ", "посмотреть")
+                await bot.drain_bg_tasks()
+                self.assertEqual(synced_yt_ids, ["dQw4w9WgXcQ"])
+
+                # 2. Duplicate video -> should NOT sync again
+                await bot.handle_youtube_link(101, 101, "dQw4w9WgXcQ", "")
+                await bot.drain_bg_tasks()
+                self.assertEqual(synced_yt_ids, ["dQw4w9WgXcQ"])
+
+                # 3. Archive video and restore by re-sending link -> should NOT sync again
+                videos = db.list_videos("all", user_id=101, total_allowed_count=1)
+                db.toggle_watched(videos[0]["id"])
+                await bot.handle_youtube_link(101, 101, "dQw4w9WgXcQ", "")
+                await bot.drain_bg_tasks()
+                self.assertEqual(synced_yt_ids, ["dQw4w9WgXcQ"])
+
+        db.close()
 
 
 if __name__ == "__main__":

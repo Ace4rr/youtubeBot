@@ -12,6 +12,7 @@ _Tg бот с миниаппкой для пар для общего списк�
 * Tg MiniApp лента для удобства
 * Карточный режим (`/list`) с фото-каруселью и автономная выгрузка в HTML (`/html`).
 * Доступ по `user_id` и проверка подписи `initData` (HMAC-SHA256).
+* Односторонняя отправка новых видео в Google Таблицу через Google Apps Script (опционально).
 
 ---
 
@@ -50,6 +51,17 @@ _Tg бот с миниаппкой для пар для общего списк�
 | `WEBAPP_URL` | Нет | Пусто (авто) | `https://film.example.com` | Постоянный HTTPS URL для Mini App; если пусто, используется туннель `cloudflared` |
 | `WEBAPP_PORT` | Нет | `8080` | `8080` | Внутренний HTTP-порт сервера Mini App |
 | `TZ` | Нет | `Europe/Moscow` | `Europe/Moscow`, `UTC` | Часовой пояс контейнера |
+| `SHEETS_WEBHOOK_URL` | Нет | Пусто | `https://script.google.com/macros/s/.../exec` | URL веб-приложения Google Apps Script для добавления новых видео в таблицу |
+| `SHEETS_WEBHOOK_SECRET` | Нет | Пусто | Строка | Секретный токен, совпадающий с `SECRET_TOKEN` в Apps Script |
+
+---
+
+## Интеграция с Google Таблицей (Apps Script)
+
+1. Откройте таблицу → **Расширения → Apps Script**.
+2. Вставьте код из [`scripts/google_apps_script.js`](scripts/google_apps_script.js) и задайте свой `SECRET_TOKEN`.
+3. Нажмите **Развернуть → Новое развертывание → Веб-приложение** (выполнять от вашего имени, доступ: **Все**).
+4. Укажите полученный URL в `SHEETS_WEBHOOK_URL` и токен в `SHEETS_WEBHOOK_SECRET` в `.env`.
 
 ---
 

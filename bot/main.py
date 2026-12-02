@@ -8,12 +8,14 @@ import logging
 import random
 import signal
 import time
+from collections.abc import Coroutine
 from typing import Any
 
 import httpx
 
 from .config import Config, load_config
 from .db import VALID_FILTERS, Database
+from .sheets import SheetsSync
 from .telegram_api import TelegramAPI, TelegramAPIError
 from .webapp import WebAppServer
 from .widget import (
@@ -43,14 +45,40 @@ FILTER_LABELS = {
 class FilmBot:
     """Core bot application coordinating SQLite, YouTube metadata, and Telegram widgets."""
 
-    def __init__(self, config: Config, db: Database, api: TelegramAPI, http: httpx.AsyncClient) -> None:
+    def __init__(
+        self,
+        config: Config,
+        db: Database,
+        api: TelegramAPI,
+        http: httpx.AsyncClient,
+        sheets: SheetsSync | None = None,
+    ) -> None:
         self.config = config
         self.db = db
         self.api = api
         self.http = http
+        self.sheets = sheets if sheets is not None else SheetsSync(
+            config.sheets_webhook_url,
+            config.sheets_webhook_secret,
+            http,
+        )
         self._denied_logged: set[int] = set()
         self._cached_webapp_url: str | None = config.webapp_url or None
         self._webapp_url_checked_at: float = 0.0
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def _spawn_bg_task(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
+    async def drain_bg_tasks(self, timeout: float = 5.0) -> None:
+        if not self._bg_tasks:
+            return
+        _, pending = await asyncio.wait(list(self._bg_tasks), timeout=timeout)
+        for task in pending:
+            task.cancel()
 
     async def resolve_webapp_url(self) -> str | None:
         if self.config.webapp_url:
@@ -429,6 +457,9 @@ class FilmBot:
         await self.api.send_message(chat_id, reply, reply_markup=kb, disable_web_page_preview=True)
 
         if is_new:
+            if not video.get("restored") and self.sheets.enabled:
+                self._spawn_bg_task(self.sheets.append_video(video))
+
             who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
             p_text = f"+ <b>{who}</b> добавил(а) видео:\n<b>{title_esc}</b>\n{chan_esc}{dur_str}"
             if video.get("note"):
@@ -781,6 +812,7 @@ async def run_bot() -> None:
                     await asyncio.sleep(3)
         finally:
             menu_task.cancel()
+            await bot.drain_bg_tasks()
             await webapp.stop()
 
     db.close()

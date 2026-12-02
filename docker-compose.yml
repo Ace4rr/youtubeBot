@@ -14,6 +14,8 @@ services:
       WEBAPP_URL: ${WEBAPP_URL:-}
       WEBAPP_PORT: ${WEBAPP_PORT:-8080}
       TZ: ${TZ:-Europe/Moscow}
+      SHEETS_WEBHOOK_URL: ${SHEETS_WEBHOOK_URL:-}
+      SHEETS_WEBHOOK_SECRET: ${SHEETS_WEBHOOK_SECRET:-}
     volumes:
       - ./data:/app/data
     mem_limit: 128m

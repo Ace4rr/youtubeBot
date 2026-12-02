@@ -17,6 +17,8 @@ class Config:
     webapp_url: str = ""
     webapp_port: int = 8080
     cloudflared_metrics_url: str = "http://cloudflared:20241/quicktunnel"
+    sheets_webhook_url: str = ""
+    sheets_webhook_secret: str = ""
 
 
 def parse_allowed_user_ids(raw: str) -> frozenset[int]:
@@ -85,6 +87,8 @@ def load_config() -> Config:
     except ValueError:
         webapp_port = 8080
     metrics_url = os.getenv("CLOUDFLARED_METRICS_URL", "http://cloudflared:20241/quicktunnel").strip()
+    sheets_webhook_url = os.getenv("SHEETS_WEBHOOK_URL", "").strip()
+    sheets_webhook_secret = os.getenv("SHEETS_WEBHOOK_SECRET", "").strip()
 
     return Config(
         bot_token=bot_token,
@@ -95,4 +99,6 @@ def load_config() -> Config:
         webapp_url=webapp_url,
         webapp_port=webapp_port,
         cloudflared_metrics_url=metrics_url,
+        sheets_webhook_url=sheets_webhook_url,
+        sheets_webhook_secret=sheets_webhook_secret,
     )
