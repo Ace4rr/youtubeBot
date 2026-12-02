@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import html
 import json
 import math
+import urllib.parse
 import zlib
 from typing import Any
 
@@ -165,38 +167,37 @@ def build_grid_payload(
     return _encode_json_compact({"f": filter_key, "p": safe_page, "tp": total_pages, "n": total, "it": []})
 
 
-_WIDGET_TEMPLATE = """<!doctype html>
+_WIDGET_TEMPLATE = r"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{font-family:'Google Sans','Inter',-apple-system,BlinkMacSystemFont,sans-serif;background:#24273a;color:#cad5fb;padding:10px;font-size:13px;line-height:1.4}
+body{font-family:'Google Sans','Inter',-apple-system,BlinkMacSystemFont,sans-serif;background:#24273a;color:#cad5fb;padding:12px;font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums}
 .tabs{display:flex;gap:4px;overflow-x:auto;margin-bottom:8px;scrollbar-width:none}
-.tab{border:1px solid #48495b;border-radius:12px;padding:4px 9px;font-size:11px;font-weight:600;background:#333446;color:#939ab7;white-space:nowrap;cursor:pointer}
-.tab.on{background:#8aadf4;border-color:#8aadf4;color:#24273a}
-.pv{position:relative;width:100%;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#333446;border:1px solid #48495b;margin-bottom:8px;cursor:pointer}
+.tab{border:1px solid #48495b;border-radius:8px;padding:4px 8px;font-size:12px;font-weight:500;background:#333446;color:#939ab7;white-space:nowrap;cursor:pointer}
+.tab.on{background:#8aadf4;border-color:#8aadf4;color:#24273a;font-weight:600}
+.pv{position:relative;width:100%;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#333446;border:1px solid #48495b;margin-bottom:8px;cursor:pointer}
 .pv img{width:100%;height:100%;object-fit:cover;display:block}
-.pvf{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:22px;color:#dce4ff}
-.bdg{position:absolute;font-size:10px;font-weight:700;padding:2px 6px;border-radius:6px;background:rgba(24,25,38,.82);color:#dce4ff;border:1px solid #48495b}
-.dur{right:6px;bottom:6px}
-.idx{left:6px;bottom:6px}
-.mtc{left:6px;top:6px;background:#ed8796;border-color:#ed8796;color:#24273a}
-.ply{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:42px;height:28px;border-radius:8px;background:rgba(36,39,58,.86);border:1px solid #8aadf4;color:#dce4ff;display:flex;align-items:center;justify-content:center;font-size:13px}
-.tt{font-size:14px;font-weight:600;color:#dce4ff;margin-bottom:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.mt{font-size:11px;color:#939ab7;margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.nt{font-size:12px;background:#333446;border-left:2px solid #8aadf4;padding:5px 8px;border-radius:0 7px 7px 0;margin-bottom:8px;color:#cad5fb;word-break:break-word}
-.row{display:flex;gap:5px;margin-bottom:6px}
-.btn{flex:1;border:1px solid #48495b;border-radius:9px;padding:7px 4px;font-size:12px;font-weight:600;background:#333446;color:#cad5fb;cursor:pointer;text-align:center}
+.pvf{width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:20px;color:#939ab7;background:linear-gradient(180deg,#333446,#2a2d3d)}
+.bdg{position:absolute;font-size:11px;font-weight:600;padding:2px 6px;border-radius:6px;background:rgba(30,32,48,.88);color:#dce4ff;border:1px solid #48495b}
+.dur{right:8px;bottom:8px}
+.idx{left:8px;bottom:8px}
+.mtc{left:8px;top:8px;background:#ed8796;border-color:#ed8796;color:#24273a}
+.tt{font-size:14px;font-weight:600;color:#dce4ff;margin-bottom:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mt{font-size:12px;color:#939ab7;margin-bottom:8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt{font-size:12px;background:#333446;border-left:2px solid #8aadf4;padding:4px 8px;border-radius:0 6px 6px 0;margin-bottom:8px;color:#cad5fb;word-break:break-word}
+.row{display:flex;gap:4px;margin-bottom:4px}
+.btn{flex:1;border:1px solid #48495b;border-radius:8px;padding:8px 4px;font-size:12px;font-weight:500;background:#333446;color:#cad5fb;cursor:pointer;text-align:center}
 .btn.nav{flex:0 0 36px;color:#dce4ff}
-.btn.lk{background:#ed8796;border-color:#ed8796;color:#24273a}
-.btn.go{flex:1.4;background:#8aadf4;border-color:#8aadf4;color:#24273a}
-.btn.dn{background:#a6da95;border-color:#a6da95;color:#24273a}
-.sub{display:flex;gap:5px}
-.sub .btn{padding:5px;font-size:11px;color:#939ab7}
-.sub .btn.warn{background:#ed8796;border-color:#ed8796;color:#24273a}
-.emp{text-align:center;padding:36px 12px;color:#939ab7}
-.emp b{display:block;font-size:14px;color:#dce4ff;margin-bottom:4px}
+.btn.lk{background:#ed8796;border-color:#ed8796;color:#24273a;font-weight:600}
+.btn.go{flex:1.4;background:#8aadf4;border-color:#8aadf4;color:#24273a;font-weight:600}
+.btn.dn{background:#a6da95;border-color:#a6da95;color:#24273a;font-weight:600}
+.sub{display:flex;gap:4px}
+.sub .btn{padding:6px;font-size:11px;color:#939ab7}
+.sub .btn.warn{background:#ed8796;border-color:#ed8796;color:#24273a;font-weight:600}
+.emp{text-align:center;padding:32px 12px;color:#939ab7}
+.emp b{display:block;font-size:14px;font-weight:600;color:#dce4ff;margin-bottom:4px}
 .ld{opacity:.55}
 </style>
 </head>
@@ -212,16 +213,14 @@ var a=document.getElementById("app"),o='<div class="tabs">';
 for(var k=0;k<F.length;k++){var f=F[k];o+='<button class="tab'+(S.f===f[0]?" on":"")+'" data-a="f" data-v="'+f[0]+'">'+f[1]+"</button>"}
 o+="</div>";
 if(!S.n){
-o+='<div class="emp"><b>Пока пусто</b>Пришли боту ссылку на YouTube, чтобы добавить видео</div>';
+o+='<div class="emp"><b>Пока пусто</b>Пришли ссылку на YouTube</div>';
 if(S.f!=="all")o+='<div class="row"><button class="btn" data-a="f" data-v="all">Показать все</button></div>';
 a.innerHTML=o;return;
 }
-var bg=S.bg||"#333446";
 o+='<div class="pv'+(B?" ld":"")+'" data-a="o">';
 if(S.th)o+='<img src="data:image/jpeg;base64,'+S.th+'">';
-else o+='<div class="pvf" style="background:linear-gradient(135deg,'+H(bg)+',#1e2030)">▶</div>';
-o+='<div class="ply">▶</div>';
-if(S.m)o+='<span class="bdg mtc">♥ МЭТЧ</span>';
+else o+='<div class="pvf">▶</div>';
+if(S.m)o+='<span class="bdg mtc">♥ Мэтч</span>';
 o+='<span class="bdg idx">'+(S.i+1)+" / "+S.n+"</span>";
 if(S.d)o+='<span class="bdg dur">'+H(S.d)+"</span>";
 o+='</div><div class="tt">'+H(S.t)+"</div>";
@@ -277,31 +276,30 @@ R();
 </html>"""
 
 
-_GRID_WIDGET_TEMPLATE = """<!doctype html>
+_GRID_WIDGET_TEMPLATE = r"""<!doctype html>
 <html>
 <head>
 <meta charset="utf-8">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
-body{font-family:'Google Sans','Inter',-apple-system,BlinkMacSystemFont,sans-serif;background:#24273a;color:#cad5fb;padding:10px;font-size:12px;line-height:1.3}
+body{font-family:'Google Sans','Inter',-apple-system,BlinkMacSystemFont,sans-serif;background:#24273a;color:#cad5fb;padding:12px;font-size:12px;line-height:1.35;font-variant-numeric:tabular-nums}
 .tabs{display:flex;gap:4px;overflow-x:auto;margin-bottom:8px;scrollbar-width:none}
-.tab{border:1px solid #48495b;border-radius:11px;padding:4px 8px;font-size:11px;font-weight:600;background:#333446;color:#939ab7;white-space:nowrap;cursor:pointer}
-.tab.on{background:#8aadf4;border-color:#8aadf4;color:#24273a}
-.grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:8px}
-.cd{background:#333446;border:1px solid #48495b;border-radius:9px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
-.th{position:relative;width:100%;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
-.pl{width:26px;height:18px;border-radius:5px;background:rgba(36,39,58,.86);border:1px solid #8aadf4;color:#dce4ff;display:flex;align-items:center;justify-content:center;font-size:10px}
-.bg{position:absolute;font-size:9px;font-weight:700;padding:1px 5px;border-radius:4px;background:rgba(24,25,38,.82);color:#dce4ff}
-.dr{right:4px;bottom:4px}
-.mc{left:4px;top:4px;background:#ed8796;color:#24273a}
-.bd{padding:6px 7px}
-.tt{font-size:11.5px;font-weight:600;color:#dce4ff;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:2px;min-height:29px}
-.ch{font-size:10px;color:#939ab7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pg{display:flex;align-items:center;gap:6px}
-.btn{border:1px solid #48495b;border-radius:8px;padding:6px 12px;font-size:12px;font-weight:600;background:#333446;color:#dce4ff;cursor:pointer}
+.tab{border:1px solid #48495b;border-radius:8px;padding:4px 8px;font-size:11px;font-weight:500;background:#333446;color:#939ab7;white-space:nowrap;cursor:pointer}
+.tab.on{background:#8aadf4;border-color:#8aadf4;color:#24273a;font-weight:600}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px}
+.cd{background:#333446;border:1px solid #48495b;border-radius:8px;overflow:hidden;cursor:pointer;display:flex;flex-direction:column}
+.th{position:relative;width:100%;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center;background:linear-gradient(180deg,#3a3d52,#2c2e3e);color:#939ab7;font-size:12px}
+.bg{position:absolute;font-size:10px;font-weight:600;padding:2px 6px;border-radius:6px;background:rgba(30,32,48,.88);color:#dce4ff}
+.dr{right:6px;bottom:6px}
+.mc{left:6px;top:6px;background:#ed8796;color:#24273a}
+.bd{padding:8px}
+.tt{font-size:12px;font-weight:600;color:#dce4ff;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;margin-bottom:4px;min-height:32px}
+.ch{font-size:11px;color:#939ab7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pg{display:flex;align-items:center;gap:8px}
+.btn{border:1px solid #48495b;border-radius:8px;padding:4px 12px;font-size:12px;font-weight:500;background:#333446;color:#dce4ff;cursor:pointer}
 .info{flex:1;text-align:center;font-size:11px;color:#939ab7}
-.emp{text-align:center;padding:34px 10px;color:#939ab7}
-.emp b{display:block;font-size:13px;color:#dce4ff;margin-bottom:4px}
+.emp{text-align:center;padding:32px 12px;color:#939ab7}
+.emp b{display:block;font-size:13px;font-weight:600;color:#dce4ff;margin-bottom:4px}
 .ld{opacity:.55}
 </style>
 </head>
@@ -316,15 +314,14 @@ var a=document.getElementById("app"),o='<div class="tabs">';
 for(var k=0;k<F.length;k++){var f=F[k];o+='<button class="tab'+(S.f===f[0]?" on":"")+'" data-a="f" data-v="'+f[0]+'">'+f[1]+"</button>"}
 o+="</div>";
 if(!S.n||!S.it||!S.it.length){
-o+='<div class="emp"><b>В этом разделе пусто</b>Пришли боту ссылку на YouTube</div>';
+o+='<div class="emp"><b>В этом разделе пусто</b>Пришли ссылку на YouTube</div>';
 a.innerHTML=o;return;
 }
 o+='<div class="grid'+(B?" ld":"")+'">';
 for(var i=0;i<S.it.length;i++){
-var x=S.it[i],bg=x.bg||"#333446";
+var x=S.it[i];
 o+='<div class="cd" data-a="o" data-v="'+H(x.v)+'">';
-o+='<div class="th" style="background:linear-gradient(135deg,'+H(bg)+',#1e2030)">';
-o+='<div class="pl">▶</div>';
+o+='<div class="th">▶';
 if(x.m)o+='<span class="bg mc">♥</span>';
 if(x.d)o+='<span class="bg dr">'+H(x.d)+"</span>";
 o+='</div><div class="bd"><div class="tt">'+H(x.t)+'</div><div class="ch">'+H(x.c)+"</div></div></div>";
@@ -332,10 +329,10 @@ o+='</div><div class="bd"><div class="tt">'+H(x.t)+'</div><div class="ch">'+H(x.
 o+="</div>";
 if(S.tp>1){
 o+='<div class="pg"><button class="btn" data-a="p">‹</button>';
-o+='<div class="info">Стр. '+(S.p+1)+" / "+S.tp+" · всего "+S.n+"</div>";
+o+='<div class="info">'+(S.p+1)+" / "+S.tp+" · всего "+S.n+"</div>";
 o+='<button class="btn" data-a="n">›</button></div>';
 }else{
-o+='<div class="info">Всего: '+S.n+" · клик по карточке открывает видео</div>";
+o+='<div class="info">Всего: '+S.n+"</div>";
 }
 if(E)o+='<div class="info" style="margin-top:4px">'+H(E)+"</div>";
 a.innerHTML=o;
@@ -411,17 +408,17 @@ def render_grid_widget_html(initial_payload_json: str) -> str:
     return html_doc
 
 
-_STANDALONE_GRID_TEMPLATE = """<!doctype html>
+_STANDALONE_GRID_TEMPLATE = r"""<!doctype html>
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FilmBot · Сетка видео</title>
+<title>FilmBot · Сетка</title>
 <style>
 :root{
 --bg-base:#24273a;
 --bg-surface:#333446;
---bg-pill:#333448;
+--bg-surface-hover:#383a4e;
 --bg-elevated:#3d4051;
 --border:#48495b;
 --divider:#3c3f52;
@@ -432,79 +429,65 @@ _STANDALONE_GRID_TEMPLATE = """<!doctype html>
 --accent-blue:#8aadf4;
 --accent-mauve:#c6a0f6;
 --accent-rose:#ed8796;
---accent-green:#a6da95;
 --font-sans:'Google Sans','Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
 }
 *{box-sizing:border-box;margin:0;padding:0}
-html,body{background:var(--bg-base);color:var(--text-main);font-family:var(--font-sans);font-size:13px;line-height:1.5;-webkit-font-smoothing:antialiased}
+html,body{background:var(--bg-base);color:var(--text-main);font-family:var(--font-sans);font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
 .wrap{max-width:1180px;margin:0 auto;padding:24px 20px 44px}
-.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--divider);margin-bottom:16px}
-.brand{display:flex;align-items:center;gap:10px}
-.logo{width:30px;height:30px;border-radius:8px;background:var(--bg-surface);border:1px solid var(--border);display:flex;align-items:center;justify-content:center;color:var(--accent-blue)}
-h1{font-size:17px;font-weight:600;color:var(--text-heading);letter-spacing:-.01em}
-.sub{font-size:12px;color:var(--text-muted)}
-.stats{display:flex;flex-wrap:wrap;gap:6px}
-.pill{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:999px;background:var(--bg-pill);border:1px solid var(--border);color:var(--text-sub);font-size:11.5px;font-weight:500}
-.pill b{color:var(--text-heading);font-weight:600}
-.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:18px}
-.tabs{display:flex;flex-wrap:wrap;gap:6px}
-.tab{border:1px solid var(--border);border-radius:10px;padding:6px 12px;font-family:inherit;font-size:12px;font-weight:600;background:var(--bg-surface);color:var(--text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:all .15s ease}
+.top{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--divider);margin-bottom:16px}
+h1{font-size:16px;font-weight:600;color:var(--text-heading);letter-spacing:-.01em}
+.stats{font-size:12px;color:var(--text-muted)}
+.stats b{color:var(--text-heading);font-weight:500}
+.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-bottom:16px}
+.tabs{display:flex;flex-wrap:wrap;gap:8px}
+.tab{border:1px solid var(--border);border-radius:8px;padding:6px 12px;font-family:inherit;font-size:12px;font-weight:500;background:var(--bg-surface);color:var(--text-muted);cursor:pointer;display:inline-flex;align-items:center;gap:6px;transition:border-color .15s ease,background-color .15s ease,color .15s ease}
 .tab:hover{border-color:var(--accent-blue);color:var(--text-heading)}
-.tab.on{background:var(--accent-blue);border-color:var(--accent-blue);color:var(--bg-base)}
+.tab.on{background:var(--accent-blue);border-color:var(--accent-blue);color:var(--bg-base);font-weight:600}
 .tab .cnt{font-size:11px;opacity:.8}
 .tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;flex:1;justify-content:flex-end;min-width:240px}
-.search-box{position:relative;flex:1;max-width:280px;min-width:170px}
+.search-box{position:relative;flex:1;max-width:240px;min-width:160px}
 .search-box svg{position:absolute;left:10px;top:50%;transform:translateY(-50%);color:var(--text-muted);pointer-events:none}
-input[type=search],select{width:100%;background:var(--bg-surface);color:var(--text-heading);border:1px solid var(--border);border-radius:9px;padding:7px 10px;font-family:inherit;font-size:12.5px;outline:none;transition:border-color .15s ease}
-input[type=search]{padding-left:30px}
+input[type=search],select{width:100%;background:var(--bg-surface);color:var(--text-heading);border:1px solid var(--border);border-radius:8px;padding:6px 10px;font-family:inherit;font-size:12px;outline:none;transition:border-color .15s ease}
+input[type=search]{padding-left:32px}
 input[type=search]::placeholder{color:var(--text-muted)}
 input[type=search]:focus,select:focus{border-color:var(--accent-blue)}
 select{width:auto;cursor:pointer}
-.rand-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:9px;padding:7px 12px;background:var(--bg-surface);color:var(--text-heading);font-family:inherit;font-size:12.5px;font-weight:600;cursor:pointer;transition:all .15s ease}
+.rand-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--border);border-radius:8px;padding:6px 12px;background:var(--bg-surface);color:var(--text-heading);font-family:inherit;font-size:12px;font-weight:500;cursor:pointer;transition:border-color .15s ease,color .15s ease}
+.rand-btn svg{color:var(--text-muted)}
 .rand-btn:hover{border-color:var(--accent-mauve);color:var(--accent-mauve)}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
-.card{display:flex;flex-direction:column;text-decoration:none;color:inherit;background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
-.card:hover{transform:translateY(-2px);border-color:var(--accent-blue);box-shadow:0 8px 24px rgba(0,0,0,.28)}
-.card.hl{border-color:var(--accent-mauve);box-shadow:0 0 0 2px rgba(198,160,246,.35)}
-.thumb{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;background:var(--bg-elevated)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+.card{display:flex;flex-direction:column;text-decoration:none;color:inherit;background:var(--bg-surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;transition:border-color .15s ease,background-color .15s ease}
+.card:hover{background:var(--bg-surface-hover);border-color:var(--accent-blue)}
+.card.hl{border-color:var(--accent-mauve)}
+.thumb{position:relative;width:100%;aspect-ratio:16/9;overflow:hidden;background:#2a2d3d}
 .thumb img{width:100%;height:100%;object-fit:cover;display:block}
-.play{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:44px;height:30px;border-radius:8px;background:rgba(36,39,58,.84);border:1px solid var(--border);color:var(--text-heading);display:flex;align-items:center;justify-content:center;transition:all .15s ease}
-.card:hover .play{background:var(--accent-blue);border-color:var(--accent-blue);color:var(--bg-base)}
-.badge{position:absolute;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:6px;background:rgba(24,25,38,.86);color:var(--text-heading);border:1px solid rgba(72,73,91,.8)}
+.badge{position:absolute;font-size:11px;font-weight:600;padding:2px 6px;border-radius:6px;background:rgba(30,32,48,.88);color:var(--text-heading);border:1px solid rgba(72,73,91,.8)}
 .badge.dur{right:8px;bottom:8px}
 .badge.match{left:8px;top:8px;background:var(--accent-rose);border-color:var(--accent-rose);color:var(--bg-base)}
 .badge.arch{left:8px;bottom:8px;background:var(--bg-elevated);color:var(--text-sub)}
-.body{padding:11px 12px 12px;display:flex;flex-direction:column;gap:5px;flex:1}
-.title{font-size:13.5px;font-weight:600;color:var(--text-heading);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.meta{font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;gap:8px}
+.body{padding:12px;display:flex;flex-direction:column;gap:4px;flex:1}
+.title{font-size:13px;font-weight:600;color:var(--text-heading);line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.meta{font-size:12px;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;gap:8px}
 .meta span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.note{margin-top:3px;font-size:12px;color:var(--text-sub);background:rgba(36,39,58,.55);border-left:2px solid var(--accent-blue);padding:4px 8px;border-radius:0 6px 6px 0;word-break:break-word}
-.empty{grid-column:1/-1;text-align:center;padding:56px 20px;background:var(--bg-surface);border:1px dashed var(--border);border-radius:12px;color:var(--text-muted)}
-.empty b{display:block;font-size:14px;color:var(--text-heading);margin-bottom:4px}
+.note{margin-top:4px;font-size:12px;color:var(--text-sub);background:rgba(36,39,58,.55);border-left:2px solid var(--accent-blue);padding:4px 8px;border-radius:0 6px 6px 0;word-break:break-word}
+.empty{grid-column:1/-1;text-align:center;padding:48px 20px;background:var(--bg-surface);border:1px dashed var(--border);border-radius:12px;color:var(--text-muted)}
+.empty b{display:block;font-size:14px;font-weight:600;color:var(--text-heading);margin-bottom:4px}
 @media (max-width:600px){.wrap{padding:16px 12px 32px}.tools{min-width:100%}.search-box{max-width:none}}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header class="top">
-    <div class="brand">
-      <div class="logo">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
-      </div>
-      <div>
-        <h1>FilmBot · Сетка видео</h1>
-        <div class="sub">Клик по любой карточке открывает ролик на YouTube</div>
-      </div>
-    </div>
-    <div class="stats" id="stats"></div>
+    <h1>FilmBot · Сетка</h1>
+    <div class="stats" id="stats">__STATIC_STATS__</div>
   </header>
 
   <div class="controls">
     <div class="tabs" id="tabs"></div>
     <div class="tools">
       <div class="search-box">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input id="q" type="search" placeholder="Поиск по названию, каналу, заметке...">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="q" type="search" placeholder="Поиск">
       </div>
       <select id="sort">
         <option value="smart">Сначала мэтчи</option>
@@ -512,11 +495,14 @@ select{width:auto;cursor:pointer}
         <option value="short">Сначала короткие</option>
         <option value="long">Сначала длинные</option>
       </select>
-      <button class="rand-btn" id="rnd" type="button">⚄ Случайное</button>
+      <button class="rand-btn" id="rnd" type="button">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M4 20 21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/></svg>
+        Случайное
+      </button>
     </div>
   </div>
 
-  <main class="grid" id="grid"></main>
+  <main class="grid" id="grid">__STATIC_GRID__</main>
 </div>
 
 <script>
@@ -556,10 +542,10 @@ function renderStats() {
   const m = Math.floor(((STATS.unwatched_sec || 0) % 3600) / 60);
   const dur = h > 0 ? h + ' ч ' + m + ' мин' : m + ' мин';
   document.getElementById('stats').innerHTML =
-    '<span class="pill">В очереди <b>' + STATS.unwatched + '</b></span>' +
-    '<span class="pill">♥ Мэтчей <b>' + STATS.matches + '</b></span>' +
-    '<span class="pill">Архив <b>' + STATS.watched + '</b></span>' +
-    '<span class="pill">◷ <b>' + esc(dur) + '</b></span>';
+    '<b>' + STATS.unwatched + '</b> в очереди · ' +
+    '<b>' + STATS.matches + '</b> мэтчей · ' +
+    '<b>' + STATS.watched + '</b> в архиве · ' +
+    '<b>' + esc(dur) + '</b>';
 }
 
 function renderTabs() {
@@ -595,19 +581,17 @@ function renderGrid() {
   const grid = document.getElementById('grid');
   const list = getVisibleVideos();
   if (!list.length) {
-    grid.innerHTML = '<div class="empty"><b>Ничего не найдено</b>Попробуйте другой фильтр или поисковый запрос</div>';
+    grid.innerHTML = '<div class="empty"><b>Ничего не найдено</b>Попробуйте другой фильтр или запрос</div>';
     return;
   }
   grid.innerHTML = list.map(function (v) {
-    const fb = v.th ? ('data:image/jpeg;base64,' + v.th) : '';
     const imgUrl = 'https://i.ytimg.com/vi/' + encodeURIComponent(v.v) + '/hqdefault.jpg';
-    const onErr = fb ? ('this.onerror=null;this.src=\'' + fb + '\'') : 'this.style.display=\'none\'';
+    const fbAttr = v.th ? (' data-fb="' + esc(v.th) + '"') : '';
     const hl = highlightId === v.id ? ' hl' : '';
     return '<a class="card' + hl + '" id="card-' + v.id + '" href="https://youtu.be/' + encodeURIComponent(v.v) + '" target="_blank" rel="noopener noreferrer">' +
-      '<div class="thumb" style="background:linear-gradient(135deg,' + esc(v.bg) + ',#1e2030)">' +
-        '<img loading="lazy" src="' + imgUrl + '" alt="" onerror="' + onErr + '">' +
-        '<div class="play"><svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg></div>' +
-        (v.m ? '<span class="badge match">♥ МЭТЧ</span>' : '') +
+      '<div class="thumb">' +
+        '<img loading="lazy" src="' + imgUrl + '" alt=""' + fbAttr + '>' +
+        (v.m ? '<span class="badge match">♥ Мэтч</span>' : '') +
         (v.w ? '<span class="badge arch">Архив</span>' : '') +
         (v.d ? '<span class="badge dur">' + esc(v.d) + '</span>' : '') +
       '</div>' +
@@ -619,6 +603,17 @@ function renderGrid() {
     '</a>';
   }).join('');
 }
+
+document.getElementById('grid').addEventListener('error', function (ev) {
+  const img = ev.target;
+  if (!img || img.tagName !== 'IMG' || img.dataset.fbDone) return;
+  img.dataset.fbDone = '1';
+  if (img.dataset.fb) {
+    img.src = 'data:image/jpeg;base64,' + img.dataset.fb;
+  } else {
+    img.style.display = 'none';
+  }
+}, true);
 
 document.getElementById('tabs').addEventListener('click', function (ev) {
   const btn = ev.target.closest('button[data-f]');
@@ -654,6 +649,36 @@ renderGrid();
 </html>"""
 
 
+def _render_static_cards_html(videos: list[dict[str, Any]]) -> str:
+    """Server-side pre-render unwatched cards so the HTML works even before JS runs."""
+    unwatched = [v for v in videos if not v.get("watched")]
+    if not unwatched:
+        return '<div class="empty"><b>Список пуст</b>Отправь боту ссылку на YouTube</div>'
+    parts: list[str] = []
+    for v in unwatched:
+        yt_id = urllib.parse.quote(str(v["yt_id"]), safe="-_")
+        dur = format_duration(int(v.get("duration_sec", 0)))
+        title = html.escape(str(v["title"]))
+        channel = html.escape(str(v["channel"]))
+        who = html.escape(str(v.get("added_by_name") or ""))
+        note = html.escape(str(v.get("note") or ""))
+        badges = []
+        if v.get("is_match"):
+            badges.append('<span class="badge match">♥ Мэтч</span>')
+        if dur:
+            badges.append(f'<span class="badge dur">{html.escape(dur)}</span>')
+        note_html = f'<div class="note">{note}</div>' if note else ""
+        parts.append(
+            f'<a class="card" href="https://youtu.be/{yt_id}" target="_blank" rel="noopener noreferrer">'
+            f'<div class="thumb"><img loading="lazy" src="https://i.ytimg.com/vi/{yt_id}/hqdefault.jpg" alt="">'
+            f'{"".join(badges)}</div>'
+            f'<div class="body"><div class="title">{title}</div>'
+            f'<div class="meta"><span>{channel}</span><span>от {who}</span></div>'
+            f'{note_html}</div></a>'
+        )
+    return "".join(parts)
+
+
 def render_standalone_grid_html(videos: list[dict[str, Any]], stats: dict[str, int]) -> str:
     """Render a full clickable Antigravity-styled YouTube video grid HTML document."""
     compact_videos = [
@@ -673,10 +698,21 @@ def render_standalone_grid_html(videos: list[dict[str, Any]], stats: dict[str, i
         }
         for v in videos
     ]
+    hours = stats.get("unwatched_sec", 0) // 3600
+    mins = (stats.get("unwatched_sec", 0) % 3600) // 60
+    dur_str = f"{hours} ч {mins} мин" if hours else f"{mins} мин"
+    static_stats = (
+        f"<b>{stats.get('unwatched', 0)}</b> в очереди · "
+        f"<b>{stats.get('matches', 0)}</b> мэтчей · "
+        f"<b>{stats.get('watched', 0)}</b> в архиве · "
+        f"<b>{html.escape(dur_str)}</b>"
+    )
     videos_json = json.dumps(compact_videos, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     stats_json = json.dumps(stats, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
     return (
         _STANDALONE_GRID_TEMPLATE
+        .replace("__STATIC_STATS__", static_stats)
+        .replace("__STATIC_GRID__", _render_static_cards_html(videos))
         .replace("__VIDEOS__", videos_json)
         .replace("__STATS__", stats_json)
     )

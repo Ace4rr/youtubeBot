@@ -95,9 +95,9 @@ class FilmBot:
         if index is not None and total:
             parts.append(f"<b>[{index + 1}/{total}]</b>")
         if video.get("is_match"):
-            parts.append("<b>♥ МЭТЧ</b>")
+            parts.append("<b>♥ Мэтч</b>")
         if video.get("watched"):
-            parts.append("<i>[Архив]</i>")
+            parts.append("[Архив]")
         header = " ".join(parts)
         lines = [f"{header}\n<b>{title}</b>" if header else f"<b>{title}</b>"]
         meta = channel
@@ -227,9 +227,8 @@ class FilmBot:
         stats = self.db.get_stats(self._allowed_count())
         html_doc = render_standalone_grid_html(videos, stats)
         caption = (
-            f"▦ <b>Сетка видео</b> · в очереди: <b>{stats['unwatched']}</b>, "
-            f"мэтчей: <b>{stats['matches']}</b>\n"
-            "Открой файл — внутри кликабельные карточки YouTube с фильтрами и поиском."
+            f"▦ <b>Сетка</b> · в очереди: <b>{stats['unwatched']}</b> · "
+            f"мэтчей: <b>{stats['matches']}</b>"
         )
         kb = {
             "inline_keyboard": [
@@ -251,13 +250,13 @@ class FilmBot:
     async def send_start(self, chat_id: int, user_id: int) -> None:
         name = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
         text = (
-            f"Привет, <b>{name}</b>!\n\n"
+            f"Привет, <b>{name}</b>\n\n"
             "Общий список YouTube-видео для просмотра вдвоём.\n\n"
             "<b>Как пользоваться:</b>\n"
             "• Отправь ссылку на YouTube (можно с комментарием, например: <i>«глянем за ужином»</i>).\n"
             "• <b>▤ Листать</b> — карточка по одному видео с превью, лайками и фильтрами.\n"
-            "• <b>▦ Сетка</b> — ряды кликабельных видео как на YouTube (и <b>↗ HTML-сетка</b> для просмотра полным списком).\n"
-            "• Когда видео лайкнули оба, появляется метка <b>♥ МЭТЧ</b>.\n\n"
+            "• <b>▦ Сетка</b> — ряды видео как на YouTube (и <b>↗ HTML-сетка</b> для просмотра полным списком).\n"
+            "• Когда видео лайкнули оба, появляется метка <b>♥ Мэтч</b>.\n\n"
             "<b>Команды:</b>\n"
             "/list — листать по одной карточке\n"
             "/grid — сетка в виджете (или HTML)\n"
@@ -475,7 +474,7 @@ class FilmBot:
                     who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
                     await self._notify_partners(
                         user_id,
-                        f"♥ <b>МЭТЧ!</b> {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
+                        f"♥ <b>Мэтч</b> · {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
                         reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": v["url"]}]]},
                     )
         elif op == "w" and len(parts) >= 4:
@@ -582,7 +581,7 @@ class FilmBot:
                     who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
                     await self._notify_partners(
                         user_id,
-                        f"♥ <b>МЭТЧ!</b> {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
+                        f"♥ <b>Мэтч</b> · {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
                         reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": v["url"]}]]},
                     )
             if message_id:

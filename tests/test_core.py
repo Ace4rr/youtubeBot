@@ -7,6 +7,8 @@ import io
 import json
 import os
 import re
+import shutil
+import subprocess
 import unittest
 import zlib
 from unittest.mock import patch
@@ -214,11 +216,29 @@ class WidgetTests(unittest.TestCase):
         self.assertNotIn("@import", lower)
         self.assertIn("#24273a", lower)
         self.assertIn("архив", lower)
+        self.assertNotIn("клик по", lower)
         self.assertNotIn("✅", html_doc)
 
         urls = re.findall(r"https?://[^\s'\"<>]+", html_doc)
         for u in urls:
             self.assertTrue(u.startswith("https://youtu.be/"), msg=f"Unexpected URL in widget: {u}")
+        self._assert_valid_js(html_doc)
+
+    def _assert_valid_js(self, html_doc: str) -> None:
+        node_bin = shutil.which("node")
+        if not node_bin:
+            return
+        match = re.search(r"<script>(.*)</script>", html_doc, re.S)
+        self.assertIsNotNone(match)
+        assert match is not None
+        res = subprocess.run(
+            [node_bin, "--check"],
+            input=match.group(1),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stderr)
 
     def test_filter_labels_clean_archive(self) -> None:
         self.assertEqual(FILTER_LABELS["watched"], "Архив")
@@ -278,12 +298,14 @@ class WidgetTests(unittest.TestCase):
         html_doc = render_standalone_grid_html(videos, stats)
         self.assertIn("#24273a", html_doc)
         self.assertIn("#333446", html_doc)
-        self.assertIn("https://youtu.be/", html_doc)
+        self.assertIn('<a class="card" href="https://youtu.be/vid00000000"', html_doc)
         self.assertIn("Архив", html_doc)
+        self.assertNotIn("клик по", html_doc.lower())
         self.assertNotIn("✅", html_doc)
         # Ensure raw </script> in video note was escaped as <\/script>
         self.assertNotIn("Заметка </script>", html_doc)
         self.assertIn(r"Заметка <\/script>", html_doc)
+        self._assert_valid_js(html_doc)
 
 
 if __name__ == "__main__":
