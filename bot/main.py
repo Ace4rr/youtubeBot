@@ -77,7 +77,7 @@ class FilmBot:
         self._webapp_url_checked_at = now
         return self._cached_webapp_url
 
-    def _grid_button(self, text: str = "▦ Сетка") -> dict[str, Any]:
+    def _grid_button(self, text: str = "▦ Лента") -> dict[str, Any]:
         if self._cached_webapp_url:
             return {"text": text, "web_app": {"url": self._cached_webapp_url}}
         return {"text": text, "callback_data": "open_grid"}
@@ -88,16 +88,6 @@ class FilmBot:
                 await self.api.set_commands_menu_button(uid)
             except TelegramAPIError as exc:
                 logger.info("Could not reset menu button for %s: %s", uid, exc.description)
-
-    async def notify_match(self, actor_id: int, video: dict[str, Any]) -> None:
-        if self._allowed_count() <= 1:
-            return
-        who = html.escape(self.db.get_user_name(actor_id, self.config.user_labels))
-        await self._notify_partners(
-            actor_id,
-            f"♥ <b>Мэтч</b> · {who} тоже хочет посмотреть:\n<b>{html.escape(video['title'])}</b>",
-            reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": video["url"]}]]},
-        )
 
     def _is_allowed(self, user: dict[str, Any] | None) -> int | None:
         if not user:
@@ -123,7 +113,7 @@ class FilmBot:
         return [uid for uid in self.config.allowed_user_ids if uid != actor_id]
 
     async def _notify_partners(self, actor_id: int, text: str, reply_markup: dict[str, Any] | None = None) -> None:
-        if not self.config.notify_partner:
+        if self.config.notify_mode != "add":
             return
         for partner_id in self._partner_ids(actor_id):
             try:
@@ -251,11 +241,11 @@ class FilmBot:
             stats = self.db.get_stats(self._allowed_count())
             await self.api.send_message(
                 chat_id,
-                f"▦ <b>Сетка</b> · в очереди: <b>{stats['unwatched']}</b> · мэтчей: <b>{stats['matches']}</b>",
+                f"▦ <b>Лента</b> · в очереди: <b>{stats['unwatched']}</b> · мэтчей: <b>{stats['matches']}</b>",
                 reply_markup={
                     "inline_keyboard": [
                         [
-                            {"text": "▦ Открыть сетку", "web_app": {"url": webapp_url}},
+                            {"text": "▦ Открыть ленту", "web_app": {"url": webapp_url}},
                             {"text": "↗ HTML-файл", "callback_data": "open_html"},
                         ]
                     ]
@@ -295,7 +285,7 @@ class FilmBot:
         stats = self.db.get_stats(self._allowed_count())
         html_doc = render_standalone_grid_html(videos, stats)
         caption = (
-            f"▦ <b>Сетка</b> · в очереди: <b>{stats['unwatched']}</b> · "
+            f"▦ <b>Лента</b> · в очереди: <b>{stats['unwatched']}</b> · "
             f"мэтчей: <b>{stats['matches']}</b>"
         )
         kb = {
@@ -308,7 +298,7 @@ class FilmBot:
         }
         await self.api.send_document(
             chat_id=chat_id,
-            filename="filmbot-grid.html",
+            filename="filmbot-feed.html",
             content=html_doc.encode("utf-8"),
             mime_type="text/html",
             caption=caption,
@@ -324,12 +314,12 @@ class FilmBot:
             "<b>Как пользоваться:</b>\n"
             "• Отправь ссылку на YouTube (можно с комментарием, например: <i>«глянем за ужином»</i>).\n"
             "• <b>▤ Листать</b> — карточка по одному видео с превью, лайками и фильтрами.\n"
-            "• <b>▦ Сетка</b> — Mini App сетка как на YouTube (и <b>↗ HTML-сетка</b> файлом).\n"
+            "• <b>▦ Лента</b> — Mini App лента как на YouTube.\n"
             "• Когда видео лайкнули оба, появляется метка <b>♥ Мэтч</b>.\n\n"
             "<b>Команды:</b>\n"
             "/list — листать по одной карточке\n"
-            "/grid — открыть Mini App сетку\n"
-            "/html — скачать HTML-сетку\n"
+            "/feed — открыть Mini App ленту\n"
+            "/html — скачать HTML-ленту\n"
             "/matches — только общие мэтчи\n"
             "/random [минуты] — рулетка (сначала мэтчи)\n"
             "/find &lt;текст&gt; — поиск по очереди\n"
@@ -342,11 +332,10 @@ class FilmBot:
                     self._grid_button(),
                 ],
                 [
-                    {"text": "↗ HTML-сетка", "callback_data": "open_html"},
                     {"text": "♥ Мэтчи", "callback_data": "open_matches"},
+                    {"text": "⚄ Что глянуть", "callback_data": "open_random"},
                 ],
                 [
-                    {"text": "⚄ Что глянуть", "callback_data": "open_random"},
                     {"text": "≡ Статистика", "callback_data": "open_stats"},
                 ],
             ]
@@ -465,7 +454,7 @@ class FilmBot:
         if text.startswith("/list"):
             await self.send_browser_view(chat_id, user_id, "all")
             return
-        if text.startswith("/grid"):
+        if text.startswith("/feed") or text.startswith("/grid"):
             await self.send_grid_view(chat_id, user_id, "all")
             return
         if text.startswith("/html"):
@@ -516,7 +505,7 @@ class FilmBot:
 
         await self.api.send_message(
             chat_id,
-            "Пришли ссылку на YouTube, чтобы добавить видео, или открой /list или /grid.",
+            "Пришли ссылку на YouTube, чтобы добавить видео, или открой /list или /feed.",
         )
 
     async def _apply_card_action(
@@ -537,16 +526,7 @@ class FilmBot:
             vid = int(parts[1])
             filter_key = parts[2] if parts[2] in VALID_FILTERS else "all"
             idx = int(parts[3]) if parts[3].lstrip("-").isdigit() else 0
-            liked_now, total_likes = self.db.toggle_like(vid, user_id)
-            if liked_now and total_likes >= min(2, max(1, self._allowed_count())) and self._allowed_count() > 1:
-                v = self.db.get_video(vid, viewer_id=user_id, total_allowed_count=self._allowed_count(), labels=self.config.user_labels)
-                if v:
-                    who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
-                    await self._notify_partners(
-                        user_id,
-                        f"♥ <b>Мэтч</b> · {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
-                        reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": v["url"]}]]},
-                    )
+            self.db.toggle_like(vid, user_id)
         elif op == "w" and len(parts) >= 4:
             vid = int(parts[1])
             filter_key = parts[2] if parts[2] in VALID_FILTERS else "all"
@@ -645,15 +625,6 @@ class FilmBot:
             is_match = total_likes >= min(2, max(1, self._allowed_count()))
             toast = "♥ Мэтч! Оба хотите посмотреть" if (liked_now and is_match) else ("♥ Лайк поставлен" if liked_now else "Лайк убран")
             await self.api.answer_callback_query(cb_id, toast)
-            if liked_now and is_match and self._allowed_count() > 1:
-                v = self.db.get_video(vid, viewer_id=user_id, total_allowed_count=self._allowed_count(), labels=self.config.user_labels)
-                if v:
-                    who = html.escape(self.db.get_user_name(user_id, self.config.user_labels))
-                    await self._notify_partners(
-                        user_id,
-                        f"♥ <b>Мэтч</b> · {who} тоже хочет посмотреть:\n<b>{html.escape(v['title'])}</b>",
-                        reply_markup={"inline_keyboard": [[{"text": "▶ Смотреть", "url": v["url"]}]]},
-                    )
             if message_id:
                 try:
                     btn_text = "♥ В мэтчах" if liked_now else "♥ Тоже хочу"
@@ -757,7 +728,6 @@ async def run_bot() -> None:
             allowed_user_ids=config.allowed_user_ids,
             user_labels=config.user_labels,
             port=config.webapp_port,
-            on_match=bot.notify_match,
         )
         await webapp.start()
 
@@ -779,8 +749,8 @@ async def run_bot() -> None:
             await api.set_my_commands(
                 [
                     {"command": "list", "description": "Листать по одной карточке"},
-                    {"command": "grid", "description": "Сетка видео (Mini App)"},
-                    {"command": "html", "description": "Скачать HTML-сетку"},
+                    {"command": "feed", "description": "Лента видео (Mini App)"},
+                    {"command": "html", "description": "Скачать HTML-ленту"},
                     {"command": "matches", "description": "Показать общие мэтчи"},
                     {"command": "random", "description": "Случайное видео (можно: /random 20)"},
                     {"command": "find", "description": "Поиск по списку"},

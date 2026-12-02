@@ -10,7 +10,7 @@ services:
       BOT_TOKEN: ${BOT_TOKEN}
       ALLOWED_USER_IDS: ${ALLOWED_USER_IDS}
       USER_LABELS: ${USER_LABELS:-}
-      NOTIFY_PARTNER: ${NOTIFY_PARTNER:-true}
+      NOTIFY_MODE: ${NOTIFY_MODE:-none}
       WEBAPP_URL: ${WEBAPP_URL:-}
       WEBAPP_PORT: ${WEBAPP_PORT:-8080}
       TZ: ${TZ:-Europe/Moscow}

@@ -413,7 +413,7 @@ _STANDALONE_GRID_TEMPLATE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FilmBot · Сетка</title>
+<title>FilmBot</title>
 <style>
 :root{
 --bg-base:#24273a;
@@ -478,7 +478,7 @@ select{width:auto;cursor:pointer}
 <body>
 <div class="wrap">
   <header class="top">
-    <h1>FilmBot · Сетка</h1>
+    <h1>FilmBot</h1>
     <div class="stats" id="stats">__STATIC_STATS__</div>
   </header>
 

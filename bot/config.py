@@ -12,7 +12,7 @@ class Config:
     bot_token: str
     allowed_user_ids: frozenset[int]
     user_labels: dict[int, str]
-    notify_partner: bool
+    notify_mode: str
     db_path: Path
     webapp_url: str = ""
     webapp_port: int = 8080
@@ -75,8 +75,8 @@ def load_config() -> Config:
 
     allowed_user_ids = parse_allowed_user_ids(os.getenv("ALLOWED_USER_IDS", ""))
     user_labels = parse_user_labels(os.getenv("USER_LABELS", ""))
-    notify_raw = os.getenv("NOTIFY_PARTNER", "true").strip().lower()
-    notify_partner = notify_raw not in {"0", "false", "no", "off"}
+    notify_raw = os.getenv("NOTIFY_MODE", "none").strip().lower()
+    notify_mode = "add" if notify_raw == "add" else "none"
 
     webapp_url = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
     port_raw = os.getenv("WEBAPP_PORT", "8080").strip()
@@ -90,7 +90,7 @@ def load_config() -> Config:
         bot_token=bot_token,
         allowed_user_ids=allowed_user_ids,
         user_labels=user_labels,
-        notify_partner=notify_partner,
+        notify_mode=notify_mode,
         db_path=_default_db_path(),
         webapp_url=webapp_url,
         webapp_port=webapp_port,

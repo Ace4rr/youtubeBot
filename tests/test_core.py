@@ -62,6 +62,12 @@ class ConfigTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 load_config()
 
+    def test_notify_mode_defaults_to_none_and_accepts_add(self) -> None:
+        with patch.dict(os.environ, {"BOT_TOKEN": "tok", "ALLOWED_USER_IDS": "123"}, clear=True):
+            self.assertEqual(load_config().notify_mode, "none")
+        with patch.dict(os.environ, {"BOT_TOKEN": "tok", "ALLOWED_USER_IDS": "123", "NOTIFY_MODE": "add"}, clear=True):
+            self.assertEqual(load_config().notify_mode, "add")
+
 
 class YouTubeTests(unittest.TestCase):
     def test_extract_youtube_urls_and_notes(self) -> None:
@@ -303,6 +309,8 @@ class WidgetTests(unittest.TestCase):
         videos = self._sample_videos(4)
         stats = {"unwatched": 3, "unwatched_sec": 2400, "watched": 1, "matches": 2}
         html_doc = render_standalone_grid_html(videos, stats)
+        self.assertIn("<h1>FilmBot</h1>", html_doc)
+        self.assertNotIn("· Сетка", html_doc)
         self.assertIn("#24273a", html_doc)
         self.assertIn("#333446", html_doc)
         self.assertIn('<a class="card" href="https://youtu.be/vid00000000"', html_doc)
@@ -353,6 +361,8 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
 
     def test_render_miniapp_html_design_and_js(self) -> None:
         doc = render_miniapp_html()
+        self.assertIn("<h1>FilmBot</h1>", doc)
+        self.assertNotIn("· Сетка", doc)
         self.assertIn("https://telegram.org/js/telegram-web-app.js", doc)
         self.assertIn("#24273a", doc)
         self.assertIn("#333446", doc)
@@ -381,11 +391,6 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
             bg_color="#333446",
             added_by=101,
         )
-        matched: list[tuple[int, int]] = []
-
-        async def _on_match(actor_id: int, video: dict) -> None:
-            matched.append((actor_id, int(video["id"])))
-
         srv = WebAppServer(
             db=db,
             bot_token=token,
@@ -393,7 +398,6 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
             user_labels={101: "Аня", 202: "Макс"},
             host="127.0.0.1",
             port=0,
-            on_match=_on_match,
         )
         await srv.start()
         try:
@@ -423,7 +427,6 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(r_like.status_code, 200)
                 liked_data = r_like.json()
                 self.assertTrue(liked_data["videos"][0]["m"])
-                self.assertEqual(matched, [(202, vid_id)])
         finally:
             await srv.stop()
             db.close()

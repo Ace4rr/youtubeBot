@@ -8,7 +8,6 @@ import hmac
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qsl
 
@@ -72,7 +71,7 @@ _MINIAPP_TEMPLATE = r"""<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>FilmBot · Сетка</title>
+<title>FilmBot</title>
 <script src="https://telegram.org/js/telegram-web-app.js"></script>
 <style>
 :root{
@@ -148,7 +147,7 @@ select{width:auto;cursor:pointer}
 <body>
 <div class="wrap">
   <header class="top">
-    <h1>FilmBot · Сетка</h1>
+    <h1>FilmBot</h1>
     <div class="stats" id="stats"></div>
   </header>
 
@@ -453,7 +452,6 @@ class WebAppServer:
         user_labels: dict[int, str],
         host: str = "0.0.0.0",
         port: int = 8080,
-        on_match: Callable[[int, dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.db = db
         self.bot_token = bot_token
@@ -461,7 +459,6 @@ class WebAppServer:
         self.user_labels = user_labels
         self.host = host
         self.port = port
-        self.on_match = on_match
         self._server: asyncio.AbstractServer | None = None
         self._html_bytes = render_miniapp_html().encode("utf-8")
 
@@ -577,11 +574,7 @@ class WebAppServer:
 
                 allowed_count = len(self.allowed_user_ids)
                 if op == "like" and vid > 0:
-                    liked_now, total_likes = self.db.toggle_like(vid, uid)
-                    if liked_now and total_likes >= min(2, max(1, allowed_count)) and allowed_count > 1 and self.on_match:
-                        v = self.db.get_video(vid, viewer_id=uid, total_allowed_count=allowed_count, labels=self.user_labels)
-                        if v:
-                            await self.on_match(uid, v)
+                    self.db.toggle_like(vid, uid)
                 elif op == "watch" and vid > 0:
                     self.db.toggle_watched(vid)
                 elif op == "delete" and vid > 0:
